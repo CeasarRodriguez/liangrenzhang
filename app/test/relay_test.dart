@@ -287,16 +287,30 @@ void main() {
 
     test('edits and deletions of shared settings reach the partner', () async {
       final month = Month.of(DateTime.now());
-      await Repository(a).saveGoal(start: month, end: month.add(1), incomePlan: {'*': 150000}, savingsTarget: 100000);
+      const rent = FixedExpense(name: '房租', amount: 30000, category: '居住');
+      await Repository(a).saveGoal(
+        start: month,
+        end: month.add(1),
+        incomePlan: {'*': 150000},
+        savingsTarget: 100000,
+        fixedExpenses: const [rent],
+      );
       await settle([a, b]);
       final goals = await b.db.watchGoals().first;
       expect(goals.single.savingsTarget, 100000);
+      expect(goals.single.fixedExpenses.single.toJson(), rent.toJson());
 
-      await Repository(
-        b,
-      ).saveGoal(id: goals.single.id, start: month, end: month.add(1), incomePlan: {'*': 150000}, savingsTarget: 80000);
+      await Repository(b).saveGoal(
+        id: goals.single.id,
+        start: month,
+        end: month.add(1),
+        incomePlan: {'*': 150000},
+        savingsTarget: 80000,
+        fixedExpenses: const [],
+      );
       await settle([a, b]);
       expect((await a.db.watchGoals().first).single.savingsTarget, 80000);
+      expect((await a.db.watchGoals().first).single.fixedExpenses, isEmpty);
 
       await Repository(a).deleteGoal(goals.single.id);
       final messages = await a.db.watchAlertMessages().first;
@@ -308,7 +322,13 @@ void main() {
 
     test('each phone raises budget alerts for its own member', () async {
       final month = Month.of(DateTime.now());
-      await Repository(a).saveGoal(start: month, end: month.add(1), incomePlan: {'*': 150000}, savingsTarget: 100000);
+      await Repository(a).saveGoal(
+        start: month,
+        end: month.add(1),
+        incomePlan: {'*': 150000},
+        savingsTarget: 100000,
+        fixedExpenses: const [],
+      );
       await Repository(a).saveEntry(type: typeExpense, amount: 85000, category: '餐饮', occurredOn: '$month-01');
       await settle([a, b]);
       for (final p in [a, b]) {

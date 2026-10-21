@@ -151,7 +151,12 @@ func goalFromRecord(r *core.Record) (budget.Goal, error) {
 	if err := r.UnmarshalJSONField("income_plan", &plan); err != nil {
 		return budget.Goal{}, err
 	}
+	var fixed []budget.FixedExpense
+	if err := r.UnmarshalJSONField("fixed_expenses", &fixed); err != nil {
+		return budget.Goal{}, err
+	}
 	return budget.Goal{
+		Fixed:         fixed,
 		StartMonth:    start,
 		EndMonth:      end,
 		PlannedIncome: r.GetInt64("planned_income"),

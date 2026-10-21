@@ -18,6 +18,7 @@ type fixtureFile struct {
 			PlannedIncome int64            `json:"planned_income"`
 			SavingsTarget int64            `json:"savings_target"`
 			IncomePlan    map[string]int64 `json:"income_plan"`
+			Fixed         []FixedExpense   `json:"fixed_expenses"`
 		} `json:"goal"`
 		Entries []struct {
 			Owner  string `json:"owner"`
@@ -62,6 +63,7 @@ func TestSharedFixtures(t *testing.T) {
 				PlannedIncome: c.Goal.PlannedIncome,
 				SavingsTarget: c.Goal.SavingsTarget,
 				IncomePlan:    c.Goal.IncomePlan,
+				Fixed:         c.Goal.Fixed,
 			}
 			entries := make([]Entry, len(c.Entries))
 			for i, e := range c.Entries {

@@ -21,6 +21,7 @@ void main() {
           plannedIncome: g['planned_income'],
           savingsTarget: g['savings_target'],
           incomePlan: (g['income_plan'] as Map<String, dynamic>? ?? const {}).cast<String, int>(),
+          fixed: FixedExpense.listFromJson(g['fixed_expenses']),
         );
         final entries = (c['entries'] as List).cast<Map<String, dynamic>>().map(
           (e) => BudgetEntry(owner: e['owner'] ?? '', type: e['type'], amount: e['amount'], date: e['date']),

@@ -151,6 +151,22 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
       }
     }
 
+    // fixed expenses are set aside every month already
+    if (!_editing && _type == typeExpense) {
+      final goals = ref.read(goalsProvider).value ?? const <GoalRecord>[];
+      final month = Month.of(_date);
+      final fixed = goalFor(goals, month)?.fixedExpenses.where((f) => f.appliesTo(month) && f.amount == cents);
+      if (fixed != null && fixed.isNotEmpty) {
+        final record = await _askFixed(fixed.first);
+        if (record == null || !mounted) return;
+        if (!record) {
+          showMessage(context, '「${fixed.first.name}」每月自动扣，不用再记');
+          Navigator.pop(context);
+          return;
+        }
+      }
+    }
+
     await repo.saveEntry(
       id: widget.entry?.id,
       owner: _asPartner ? offlinePartnerId : null,
@@ -189,6 +205,18 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
             ),
           ),
         SimpleDialogOption(onPressed: () => Navigator.pop(context, ''), child: const Text('不是，另记一笔')),
+      ],
+    ),
+  );
+
+  Future<bool?> _askFixed(FixedExpense f) => showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('会不会重复记账？'),
+      content: Text('这笔和固定支出「${f.name}」金额一样。固定支出每个月已经自动扣掉了，再记一笔会算两次。', style: const TextStyle(height: 1.5)),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('不是，照样记')),
+        FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('是它，不记了')),
       ],
     ),
   );

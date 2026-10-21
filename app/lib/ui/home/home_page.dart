@@ -48,7 +48,7 @@ class HomePage extends ConsumerWidget {
               _PurchaseCard(reservations: ref.watch(reservationsProvider)),
             ],
             const SizedBox(height: 12),
-            _CoupleCard(entries: entries, members: members),
+            _CoupleCard(entries: entries, members: members, fixed: budget.snapshot?.monthFixed ?? 0),
             const SizedBox(height: 20),
             Text('最近记账', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
@@ -193,6 +193,13 @@ class _MonthCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text('已花 ${yuan(s.monthSpent)} / 限额 ${yuan(s.monthLimit)}', style: const TextStyle(fontSize: 13)),
+                if (s.monthFixed > 0) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    '固定支出 ${yuan(s.monthFixed)} 已自动扣，不占限额',
+                    style: TextStyle(fontSize: 13, color: theme.colorScheme.outline),
+                  ),
+                ],
                 const SizedBox(height: 2),
                 Text(
                   s.dailyAllowance > 0
@@ -343,10 +350,13 @@ class _PurchaseCard extends StatelessWidget {
 }
 
 class _CoupleCard extends StatelessWidget {
-  const _CoupleCard({required this.entries, required this.members});
+  const _CoupleCard({required this.entries, required this.members, required this.fixed});
 
   final List<Entry> entries;
   final Members members;
+
+  /// This month's fixed expenses, shared by both and never recorded.
+  final int fixed;
 
   @override
   Widget build(BuildContext context) {
@@ -392,6 +402,10 @@ class _CoupleCard extends StatelessWidget {
                   : column(partner.displayName, sum(partner.id, typeExpense), sum(partner.id, typeIncome)),
             ],
           ),
+          if (fixed > 0) ...[
+            const SizedBox(height: 10),
+            Text('另有每月固定支出 ${yuan(fixed)}', style: TextStyle(fontSize: 13, color: theme.colorScheme.outline)),
+          ],
         ],
       ),
     );

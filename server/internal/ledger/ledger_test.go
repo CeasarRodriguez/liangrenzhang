@@ -512,3 +512,40 @@ func TestIncomePlanAndReservations(t *testing.T) {
 		t.Fatalf("unexpected bought entry: %v", bought.body)
 	}
 }
+
+func TestFixedExpenses(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	h := newHarness(t, 3, time.Date(2026, 10, 12, 9, 0, 0, 0, loc))
+	alice, _, _, household, _ := h.couple()
+
+	goalBody := func(fixed any) map[string]any {
+		return map[string]any{
+			"household": household, "start_month": "2026-10", "end_month": "2026-12",
+			"planned_income": 3000000, "savings_target": 1000000, "fixed_expenses": fixed,
+		}
+	}
+	for _, bad := range []any{
+		[]any{map[string]any{"name": "", "amount": 100}},
+		[]any{map[string]any{"name": "房租", "amount": 0}},
+		[]any{map[string]any{"name": "房租", "amount": 1.5}},
+		[]any{map[string]any{"name": "房租", "amount": 100, "from": "2026-13"}},
+		[]any{map[string]any{"name": "房租", "amount": 100, "from": "2026-12", "to": "2026-11"}},
+		map[string]any{"name": "房租", "amount": 100},
+	} {
+		h.expect(h.do("POST", "/api/collections/goals/records", alice.token, goalBody(bad)), 400, fmt.Sprintf("fixed_expenses %v", bad))
+	}
+
+	// 20,000 to spend over three months; 3,000 rent a month leaves 11,000:
+	// 3,666.66 a month instead of 6,666.66
+	h.expect(h.do("POST", "/api/collections/goals/records", alice.token, goalBody([]any{
+		map[string]any{"name": "房租", "amount": 300000, "category": "居住"},
+	})), 200, "create goal")
+
+	// 3,000 is 81% of the limit after rent (45% without it)
+	h.expect(h.do("POST", "/api/collections/entries/records", alice.token,
+		entryBody(newID(), household, alice.id, "expense", 300000, "2026-10-10")), 200, "spend")
+	r := h.expect(h.do("GET", "/api/collections/alerts/records", alice.token, nil), 200, "list alerts")
+	if items := r.items(); len(items) != 1 || items[0].(map[string]any)["kind"] != "month_80" {
+		t.Fatalf("expected a month_80 alert from the limit after rent, got %v", items)
+	}
+}

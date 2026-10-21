@@ -43,6 +43,10 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     }
     final sorted = byCategory.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
     final total = sorted.fold(0, (a, e) => a + e.value);
+    final goals = ref.watch(goalsProvider).value ?? const <GoalRecord>[];
+    final fixed = _who == OwnerFilter.partner
+        ? const <FixedExpense>[]
+        : (goalFor(goals, month)?.fixedExpenses ?? const <FixedExpense>[]).where((f) => f.appliesTo(month)).toList();
 
     return Scaffold(
       appBar: AppBar(title: const Text('统计')),
@@ -123,6 +127,26 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                           ),
                           const Spacer(),
                           Text(yuan(e.value), style: const TextStyle(fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                    ),
+                ],
+                if (fixed.isNotEmpty) ...[
+                  const Divider(height: 28),
+                  Text(
+                    '另有固定支出 ${yuan(fixed.fold(0, (a, f) => a + f.amount))}（每月自动扣，不用记账，没算进上面）',
+                    style: TextStyle(fontSize: 13, color: theme.colorScheme.outline),
+                  ),
+                  for (final f in fixed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: [
+                          CategoryAvatar(type: typeExpense, category: f.category.isEmpty ? '其他' : f.category, size: 28),
+                          const SizedBox(width: 10),
+                          Text(f.name),
+                          const Spacer(),
+                          Text(yuan(f.amount), style: const TextStyle(fontWeight: FontWeight.w600)),
                         ],
                       ),
                     ),

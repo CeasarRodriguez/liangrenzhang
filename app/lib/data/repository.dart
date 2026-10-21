@@ -177,6 +177,7 @@ class Repository {
     required Month end,
     required Map<String, int> incomePlan,
     required int savingsTarget,
+    required List<FixedExpense> fixedExpenses,
   }) async {
     final months = start.monthsUntil(end);
     final body = {
@@ -187,6 +188,7 @@ class Repository {
       'planned_income': incomePlan.values.fold(0, (a, b) => a + b) * months,
       'income_plan': incomePlan,
       'savings_target': savingsTarget,
+      'fixed_expenses': [for (final f in fixedExpenses) f.toJson()],
     };
     if (_local) {
       await _putLocal('goals', {...body, 'id': ?id});

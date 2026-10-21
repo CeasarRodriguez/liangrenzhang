@@ -88,6 +88,9 @@ func validateGoal(e *core.RecordEvent) error {
 	if err := validateIncomePlan(e.Record); err != nil {
 		return err
 	}
+	if err := validateFixedExpenses(e.Record); err != nil {
+		return err
+	}
 
 	overlap, err := e.App.CountRecords("goals",
 		dbx.HashExp{"household": e.Record.GetString("household")},
@@ -125,6 +128,52 @@ func validateIncomePlan(r *core.Record) error {
 			return invalid
 		}
 		if v < 0 || v > 1e10 || v != math.Trunc(v) {
+			return invalid
+		}
+	}
+	return nil
+}
+
+const maxFixedExpenses = 30
+
+// validateFixedExpenses accepts a list of {"name", "amount" (cents),
+// "category"?, "from"?, "to"? ("YYYY-MM")}.
+func validateFixedExpenses(r *core.Record) error {
+	invalid := validation.Errors{"fixed_expenses": validation.NewError("invalid_fixed_expenses", "固定支出格式不正确")}
+	var list []struct {
+		Name     string  `json:"name"`
+		Amount   float64 `json:"amount"`
+		Category string  `json:"category"`
+		From     string  `json:"from"`
+		To       string  `json:"to"`
+	}
+	if err := r.UnmarshalJSONField("fixed_expenses", &list); err != nil {
+		return invalid
+	}
+	if len(list) > maxFixedExpenses {
+		return invalid
+	}
+	for _, f := range list {
+		name := []rune(strings.TrimSpace(f.Name))
+		if len(name) == 0 || len(name) > 20 || len([]rune(f.Category)) > 10 {
+			return invalid
+		}
+		if f.Amount <= 0 || f.Amount > 1e10 || f.Amount != math.Trunc(f.Amount) {
+			return invalid
+		}
+		var from, to budget.Month
+		var err error
+		if f.From != "" {
+			if from, err = budget.ParseMonth(f.From); err != nil {
+				return invalid
+			}
+		}
+		if f.To != "" {
+			if to, err = budget.ParseMonth(f.To); err != nil {
+				return invalid
+			}
+		}
+		if f.From != "" && f.To != "" && to.Index() < from.Index() {
 			return invalid
 		}
 	}

@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../../data/models.dart';
 import '../../providers.dart';
 import '../widgets.dart';
+import 'fixed_expenses.dart';
 
 class GoalPage extends ConsumerStatefulWidget {
   const GoalPage({super.key});
@@ -23,6 +24,7 @@ class _GoalPageState extends ConsumerState<GoalPage> {
   final _myIncome = TextEditingController();
   final _partnerIncome = TextEditingController();
   final _target = TextEditingController();
+  List<FixedExpense> _fixed = const [];
   bool _busy = false;
 
   /// Combined monthly income of a goal saved before per-member planning.
@@ -50,6 +52,18 @@ class _GoalPageState extends ConsumerState<GoalPage> {
     _myIncome.text = mine == null ? '' : centsToInput(mine);
     _partnerIncome.text = theirs == null ? '' : centsToInput(theirs);
     _legacyMonthly = g != null && plan.isEmpty ? g.plannedIncome ~/ g.goal.totalMonths : null;
+
+    if (g != null) {
+      _fixed = g.fixedExpenses;
+    } else {
+      // a new plan starts with the ongoing fixed expenses of the latest one
+      final goals = ref.read(goalsProvider).value ?? const <GoalRecord>[];
+      final latest = goals.isEmpty ? null : goals.reduce((a, b) => a.endMonth.index >= b.endMonth.index ? a : b);
+      _fixed = [
+        for (final f in latest?.fixedExpenses ?? const <FixedExpense>[])
+          if (f.to == null) FixedExpense(name: f.name, amount: f.amount, category: f.category),
+      ];
+    }
   }
 
   @override
@@ -81,7 +95,14 @@ class _GoalPageState extends ConsumerState<GoalPage> {
       context,
       () => ref
           .read(repositoryProvider)
-          .saveGoal(id: _editing?.id, start: _start, end: _end, incomePlan: plan, savingsTarget: target),
+          .saveGoal(
+            id: _editing?.id,
+            start: _start,
+            end: _end,
+            incomePlan: plan,
+            savingsTarget: target,
+            fixedExpenses: _fixed,
+          ),
     );
     if (!mounted) return;
     setState(() => _busy = false);
@@ -134,6 +155,7 @@ class _GoalPageState extends ConsumerState<GoalPage> {
         plannedIncome: monthly * months,
         savingsTarget: target,
         incomePlan: plan,
+        fixed: _fixed,
       );
       final m = goal.contains(now) ? now : _start;
       preview = computeSnapshot(goal, entries.map((e) => e.toBudget()), m, today());
@@ -229,6 +251,14 @@ class _GoalPageState extends ConsumerState<GoalPage> {
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          FixedExpensesCard(
+            items: _fixed,
+            start: _start,
+            end: _end,
+            cutover: _editing != null && now.index > _start.index && now.index <= _end.index ? now : null,
+            onChanged: (list) => setState(() => _fixed = list),
+          ),
           if (preview != null && goal != null) ...[
             const SizedBox(height: 12),
             SectionCard(
@@ -245,10 +275,20 @@ class _GoalPageState extends ConsumerState<GoalPage> {
                     partnerName: partnerName,
                   ),
                   const SizedBox(height: 8),
+                  if (goal.fixedTotal > 0) ...[
+                    Text('固定支出计划期共 ${yuan(goal.fixedTotal)}，已先从收入里扣掉'),
+                    const SizedBox(height: 4),
+                  ],
                   if (preview.budget <= 0)
-                    const Text('攒钱目标不低于计划收入，每个月的可花额度会是 0，确定吗？', style: TextStyle(color: AppColors.danger))
+                    Text(
+                      goal.fixedTotal > 0 ? '攒钱目标加上固定支出不低于计划收入，每个月的可花额度会是 0，确定吗？' : '攒钱目标不低于计划收入，每个月的可花额度会是 0，确定吗？',
+                      style: const TextStyle(color: AppColors.danger),
+                    )
                   else ...[
-                    Text('计划期一共能花 ${yuan(preview.budget)}，平均每月 ${yuan(preview.budget ~/ months)}'),
+                    Text(
+                      '${goal.fixedTotal > 0 ? '除固定支出外，' : ''}计划期一共能花 ${yuan(preview.budget)}，'
+                      '平均每月 ${yuan(preview.budget ~/ months)}',
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       '${Month.parse(preview.month).label}的限额：${yuan(preview.monthLimit)}'
@@ -283,7 +323,10 @@ class _GoalPageState extends ConsumerState<GoalPage> {
                   for (final g in goals)
                     ListTile(
                       title: Text('${g.startMonth.label} - ${g.endMonth.label}'),
-                      subtitle: Text('预期收入 ${yuan(g.plannedIncome)} · 攒 ${yuan(g.savingsTarget)}'),
+                      subtitle: Text(
+                        '预期收入 ${yuan(g.plannedIncome)} · 攒 ${yuan(g.savingsTarget)}'
+                        '${g.goal.fixedTotal > 0 ? ' · 固定支出 ${yuan(g.goal.fixedTotal)}' : ''}',
+                      ),
                       trailing: g.id == _editing?.id ? const Icon(Icons.edit_rounded) : null,
                       onTap: () => setState(() => _load(g)),
                     ),

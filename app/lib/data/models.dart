@@ -112,6 +112,7 @@ class GoalRecord {
     required this.plannedIncome,
     required this.savingsTarget,
     this.incomePlan = const {},
+    this.fixedExpenses = const [],
   });
 
   final String id;
@@ -125,12 +126,15 @@ class GoalRecord {
   /// goals saved before v1.2, which only have the combined [plannedIncome].
   final Map<String, int> incomePlan;
 
+  final List<FixedExpense> fixedExpenses;
+
   Goal get goal => Goal(
     startMonth: startMonth,
     endMonth: endMonth,
     plannedIncome: plannedIncome,
     savingsTarget: savingsTarget,
     incomePlan: incomePlan,
+    fixed: fixedExpenses,
   );
 
   static GoalRecord? fromJson(Json j) {
@@ -151,6 +155,7 @@ class GoalRecord {
         },
         _ => const {},
       },
+      fixedExpenses: FixedExpense.listFromJson(j['fixed_expenses']),
     );
   }
 }

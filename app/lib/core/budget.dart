@@ -80,6 +80,7 @@ class Goal {
     required this.plannedIncome,
     required this.savingsTarget,
     this.incomePlan = const {},
+    this.fixed = const [],
   });
 
   final Month startMonth;
@@ -93,9 +94,69 @@ class Goal {
   /// as a single household bucket.
   final Map<String, int> incomePlan;
 
+  /// The monthly expenses nobody records (rent, loans, subscriptions): the
+  /// budget sets them aside before the monthly limit.
+  final List<FixedExpense> fixed;
+
   int get totalMonths => startMonth.monthsUntil(endMonth);
 
   bool contains(Month m) => m.index >= startMonth.index && m.index <= endMonth.index;
+
+  /// The fixed expense total due in [m], 0 outside the period.
+  int fixedIn(Month m) {
+    if (!contains(m)) return 0;
+    return fixed.where((f) => f.appliesTo(m)).fold(0, (a, f) => a + f.amount);
+  }
+
+  /// The fixed expenses of the whole period.
+  int get fixedTotal {
+    var total = 0;
+    for (var m = startMonth; m.index <= endMonth.index; m = m.add(1)) {
+      total += fixedIn(m);
+    }
+    return total;
+  }
+}
+
+/// An expense paid every month without being recorded.
+class FixedExpense {
+  const FixedExpense({required this.name, required this.amount, this.category = '', this.from, this.to});
+
+  final String name;
+  final int amount;
+  final String category;
+
+  /// Limits it to part of the period (inclusive); null means from the start
+  /// / until the end.
+  final Month? from;
+  final Month? to;
+
+  bool appliesTo(Month m) => (from == null || m.index >= from!.index) && (to == null || m.index <= to!.index);
+
+  static FixedExpense? fromJson(Object? j) {
+    if (j is! Map) return null;
+    final name = j['name'], amount = j['amount'];
+    if (name is! String || amount is! num) return null;
+    final category = j['category'];
+    return FixedExpense(
+      name: name,
+      amount: amount.toInt(),
+      category: category is String ? category : '',
+      from: Month.tryParse(j['from'] as String? ?? ''),
+      to: Month.tryParse(j['to'] as String? ?? ''),
+    );
+  }
+
+  static List<FixedExpense> listFromJson(Object? j) =>
+      j is List ? j.map(fromJson).whereType<FixedExpense>().toList() : const [];
+
+  Map<String, Object> toJson() => {
+    'name': name,
+    'amount': amount,
+    if (category.isNotEmpty) 'category': category,
+    if (from != null) 'from': from.toString(),
+    if (to != null) 'to': to.toString(),
+  };
 }
 
 class BudgetEntry {
@@ -128,6 +189,8 @@ class Snapshot {
     required this.periodOver,
     required this.daysLeft,
     required this.dailyAllowance,
+    this.monthFixed = 0,
+    this.periodFixed = 0,
   });
 
   final String month;
@@ -150,6 +213,12 @@ class Snapshot {
   final int daysLeft;
   final int dailyAllowance;
 
+  /// [month]'s fixed expenses, and their sum over every period month up to
+  /// and including it. Neither counts toward the monthly limit, but both
+  /// are taken out of the savings.
+  final int monthFixed;
+  final int periodFixed;
+
   Map<String, Object> toJson() => {
     'month': month,
     'in_period': inPeriod,
@@ -170,6 +239,8 @@ class Snapshot {
     'period_over': periodOver,
     'days_left': daysLeft,
     'daily_allowance': dailyAllowance,
+    'month_fixed': monthFixed,
+    'period_fixed': periodFixed,
   };
 }
 
@@ -178,7 +249,11 @@ class Snapshot {
 Snapshot computeSnapshot(Goal g, Iterable<BudgetEntry> entries, Month month, DateTime today) {
   final inPeriod = g.contains(month);
   final income = expectedIncome(g, entries, today);
-  final budget = income - g.savingsTarget;
+  var periodFixed = 0;
+  for (var m = g.startMonth; m.index <= g.endMonth.index && m.index <= month.index; m = m.add(1)) {
+    periodFixed += g.fixedIn(m);
+  }
+  final budget = income - g.savingsTarget - g.fixedTotal;
 
   var monthSpent = 0, monthIncome = 0, periodSpent = 0, periodIncome = 0, spentBefore = 0;
 
@@ -222,7 +297,7 @@ Snapshot computeSnapshot(Goal g, Iterable<BudgetEntry> entries, Month month, Dat
     usedPercent = usedPercentOverflow;
   }
 
-  final saved = periodIncome - periodSpent;
+  final saved = periodIncome - periodSpent - periodFixed;
   final toTarget = g.savingsTarget - saved < 0 ? 0 : g.savingsTarget - saved;
   final periodOver = inPeriod && periodSpent > (budget > 0 ? budget : 0);
 
@@ -255,6 +330,8 @@ Snapshot computeSnapshot(Goal g, Iterable<BudgetEntry> entries, Month month, Dat
     periodOver: periodOver,
     daysLeft: daysLeft,
     dailyAllowance: dailyAllowance,
+    monthFixed: g.fixedIn(month),
+    periodFixed: periodFixed,
   );
 }
 

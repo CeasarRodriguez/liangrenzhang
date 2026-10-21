@@ -72,6 +72,11 @@ func (m Month) String() string { return fmt.Sprintf("%04d-%02d", m.Year, m.Month
 // Index is a monotonically increasing month number, handy for arithmetic.
 func (m Month) Index() int { return m.Year*12 + m.Month - 1 }
 
+func (m Month) add(months int) Month {
+	i := m.Index() + months
+	return Month{i / 12, i%12 + 1}
+}
+
 func (m Month) DaysIn() int {
 	return time.Date(m.Year, time.Month(m.Month)+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
@@ -86,6 +91,45 @@ type Goal struct {
 	// per-member planning leave it empty: PlannedIncome is then spread
 	// evenly over the period as a single household bucket.
 	IncomePlan map[string]int64
+	// Fixed lists the monthly expenses nobody records (rent, loans,
+	// subscriptions): the budget sets them aside before the monthly limit.
+	Fixed []FixedExpense
+}
+
+// FixedExpense is an expense paid every month without being recorded.
+type FixedExpense struct {
+	Name     string `json:"name"`
+	Amount   int64  `json:"amount"`
+	Category string `json:"category,omitempty"`
+	// From and To ("YYYY-MM", inclusive) limit it to part of the period;
+	// empty means from the start / until the end.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+}
+
+// Applies reports whether f is due in m (ignoring the goal period).
+func (f FixedExpense) Applies(m Month) bool {
+	if from, err := ParseMonth(f.From); err == nil && m.Index() < from.Index() {
+		return false
+	}
+	if to, err := ParseMonth(f.To); err == nil && m.Index() > to.Index() {
+		return false
+	}
+	return true
+}
+
+// FixedIn is the fixed expense total due in m, 0 outside the period.
+func (g Goal) FixedIn(m Month) int64 {
+	if !g.Contains(m) {
+		return 0
+	}
+	var total int64
+	for _, f := range g.Fixed {
+		if f.Applies(m) {
+			total += f.Amount
+		}
+	}
+	return total
 }
 
 // TotalMonths is the inclusive length of the goal period.
@@ -110,7 +154,8 @@ type Snapshot struct {
 	// ExpectedIncome is the period's income corrected by what actually
 	// arrived (see expectedIncome).
 	ExpectedIncome int64 `json:"expected_income"`
-	// Budget is expected income minus savings target for the whole period.
+	// Budget is what the whole period has to spend on recorded expenses:
+	// expected income minus savings target and every fixed expense.
 	Budget int64 `json:"budget"`
 	// SpentBefore is the expense total of period months before Month.
 	SpentBefore int64 `json:"spent_before"`
@@ -133,6 +178,12 @@ type Snapshot struct {
 
 	DaysLeft       int   `json:"days_left"`
 	DailyAllowance int64 `json:"daily_allowance"`
+
+	// MonthFixed is Month's fixed expenses; PeriodFixed sums them over
+	// every period month up to and including Month. Neither counts toward
+	// the monthly limit, but both are taken out of the savings.
+	MonthFixed  int64 `json:"month_fixed"`
+	PeriodFixed int64 `json:"period_fixed"`
 }
 
 // Compute builds the snapshot for month, given all household entries
@@ -143,7 +194,16 @@ func Compute(g Goal, entries []Entry, month Month, today time.Time) Snapshot {
 		InPeriod:       g.Contains(month),
 		ExpectedIncome: expectedIncome(g, entries, today),
 	}
-	s.Budget = s.ExpectedIncome - g.SavingsTarget
+	var fixedTotal int64
+	for m := g.StartMonth; m.Index() <= g.EndMonth.Index(); m = m.add(1) {
+		f := g.FixedIn(m)
+		fixedTotal += f
+		if m.Index() <= month.Index() {
+			s.PeriodFixed += f
+		}
+	}
+	s.MonthFixed = g.FixedIn(month)
+	s.Budget = s.ExpectedIncome - g.SavingsTarget - fixedTotal
 
 	for _, e := range entries {
 		em, err := MonthOfDate(e.Date)
@@ -189,7 +249,7 @@ func Compute(g Goal, entries []Entry, month Month, today time.Time) Snapshot {
 		s.UsedPercent = UsedPercentOverflow
 	}
 
-	s.Saved = s.PeriodIncome - s.PeriodSpent
+	s.Saved = s.PeriodIncome - s.PeriodSpent - s.PeriodFixed
 	if s.ToTarget = g.SavingsTarget - s.Saved; s.ToTarget < 0 {
 		s.ToTarget = 0
 	}
