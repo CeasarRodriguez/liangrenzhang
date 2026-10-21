@@ -11,6 +11,7 @@ import '../alerts/alerts_history_page.dart';
 import '../auth/relay_pair_page.dart';
 import '../badges/badges_page.dart';
 import '../goal/goal_page.dart';
+import '../legal/legal.dart';
 import '../widgets.dart';
 import 'notification_setup_page.dart';
 import 'server_dialog.dart';
@@ -201,6 +202,48 @@ class SettingsPage extends ConsumerWidget {
                 ],
               ),
             ),
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.description_outlined),
+                  title: const Text('用户协议'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => openLegal(context, LegalDoc.agreement),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.privacy_tip_outlined),
+                  title: const Text('隐私政策'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => openLegal(context, LegalDoc.privacy),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.undo_rounded),
+                  title: const Text('撤回隐私政策同意'),
+                  onTap: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('撤回同意？'),
+                        content: const Text(
+                          '撤回后应用会退出，下次打开需要重新同意才能使用。已记的账目不会删除；'
+                          '如需删除数据，可以在本页解除配对或退出登录，或直接卸载应用。',
+                        ),
+                        actions: [
+                          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('取消')),
+                          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('撤回并退出')),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
+                    await s.env.withdrawPrivacy();
+                    await SystemNavigator.pop();
+                  },
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

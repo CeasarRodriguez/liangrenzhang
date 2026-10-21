@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'app.dart';
 import 'data/native.dart';
 import 'data/services.dart';
+import 'ui/legal/legal.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,7 +26,20 @@ Future<void> main() async {
     caPem: await pem('assets/ca.crt'),
     relayCaPem: await pem('assets/relay_ca.crt'),
   );
-  final services = await AppServices.open(env);
 
-  runApp(AppRoot(env: env, initial: services));
+  Future<void> start() async {
+    final services = await AppServices.open(env);
+    runApp(AppRoot(env: env, initial: services));
+  }
+
+  // nothing (no database, no network) runs before the user agrees
+  if (await env.privacyAccepted()) return start();
+  runApp(
+    PrivacyConsentApp(
+      onAccepted: () async {
+        await env.acceptPrivacy();
+        await start();
+      },
+    ),
+  );
 }

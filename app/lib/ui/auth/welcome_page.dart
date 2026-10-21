@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme.dart';
 import '../../data/services.dart';
 import '../../providers.dart';
+import '../legal/legal.dart';
 import '../settings/server_dialog.dart';
 
 /// First screen of the public build: try the app offline, sync through the
@@ -66,6 +67,8 @@ class WelcomePage extends ConsumerWidget {
                     primary: bakedRelayUrl.isEmpty,
                     onPressed: () => showServerDialog(context, ref),
                   ),
+                  const SizedBox(height: 20),
+                  const LegalFooter(),
                 ],
               ),
             ),

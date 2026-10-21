@@ -68,7 +68,28 @@ class AppEnv {
   }
 
   Future<void> writeMode(AppMode mode) => _modeFile.writeAsString(mode.name);
+
+  File get _consentFile => File('$dir/privacy_consent');
+
+  /// The user agreed to the current privacy policy and user agreement.
+  Future<bool> privacyAccepted() async {
+    try {
+      return (await _consentFile.readAsString()).trim() == privacyPolicyVersion;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Future<void> acceptPrivacy() => _consentFile.writeAsString(privacyPolicyVersion);
+
+  Future<void> withdrawPrivacy() async {
+    if (await _consentFile.exists()) await _consentFile.delete();
+  }
 }
+
+/// Bump with every change of the privacy policy or user agreement that
+/// users must agree to again.
+const privacyPolicyVersion = '2026-10-16';
 
 enum SessionStage {
   needsServer,

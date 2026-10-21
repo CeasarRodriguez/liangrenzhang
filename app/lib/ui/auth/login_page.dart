@@ -5,6 +5,7 @@ import '../../data/services.dart';
 import '../../providers.dart';
 import '../settings/server_dialog.dart';
 import '../widgets.dart';
+import '../legal/legal.dart';
 
 class LoginPage extends ConsumerStatefulWidget {
   const LoginPage({super.key});
@@ -166,6 +167,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                         onPressed: () => ref.read(switchModeProvider)(AppMode.offline),
                         child: const Text('先不连服务器，单机体验'),
                       ),
+                    const SizedBox(height: 12),
+                    const LegalFooter(),
                   ],
                 ),
               ),
