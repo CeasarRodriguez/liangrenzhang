@@ -6,6 +6,7 @@ import '../core/budget.dart';
 import '../core/dates.dart';
 import '../core/ids.dart';
 import 'models.dart';
+import 'capture.dart';
 import 'relay_sync.dart';
 import 'services.dart';
 
@@ -28,11 +29,11 @@ class Repository {
 
   /// Local-first modes: writes a record as the final version and, in relay
   /// mode, sends it to the partner's phone.
-  Future<Json> _putLocal(String collection, Json body) async {
+  Future<Json> _putLocal(String collection, Json body, {DatabaseClient? client}) async {
     final now = DateTime.now().toUtc().toIso8601String();
     final store = s.db.storeFor(collection);
     final id = body['id'] as String? ?? newRecordId();
-    final existing = await store.record(id).get(s.db.db) ?? const {};
+    final existing = await store.record(id).get(client ?? s.db.db) ?? const {};
     final rec = {
       ...existing,
       ...body,
@@ -41,8 +42,8 @@ class Repository {
       'updated': now,
       '_by': ?_relay?.deviceId,
     }..remove('_pending');
-    await s.db.putLocal(collection, rec);
-    await _relay?.publish(collection, rec);
+    await s.db.putLocal(collection, rec, client: client);
+    await _relay?.publish(collection, rec, client: client);
     return rec;
   }
 
@@ -67,40 +68,68 @@ class Repository {
     String? note,
     bool? reserved,
     String? title,
+    Capture? capture,
   }) async {
-    final existing = id == null ? null : await s.db.getEntry(id);
-    var entry = Entry(
-      id: id ?? newRecordId(),
-      household: existing?.household ?? s.householdId,
-      owner: existing?.owner ?? owner ?? s.userId,
-      type: type,
-      amount: amount,
-      category: category,
-      occurredOn: occurredOn,
-      reserved: reserved ?? existing?.reserved ?? false,
-      title: title ?? existing?.title ?? '',
-      created: existing?.created ?? DateTime.now().toUtc().toIso8601String(),
-      updated: existing?.updated ?? '',
-      pending: !_local,
-    );
-    if (_local) {
-      entry = Entry.fromJson(await _putLocal('entries', entry.toLocal()));
-    } else {
-      await s.db.putLocal('entries', entry.toLocal());
-      await s.db.enqueue('entries', entry.toApi());
-    }
-
-    // the simulated partner's notes would be private to them anyway; in
-    // relay mode notes stay on this phone, they are never published
-    if (note != null && entry.owner == s.userId) {
-      final hadNote = await s.db.notes.record(entry.id).exists(s.db.db);
-      if (note.isNotEmpty || hadNote) {
-        final body = {'id': entry.id, 'entry': entry.id, 'owner': entry.owner, 'note': note};
-        await s.db.putLocal('entry_details', {...body, '_pending': !_local});
-        if (!_local) await s.db.enqueue('entry_details', body);
+    final entry = await s.db.db.transaction((txn) async {
+      if (capture != null) {
+        final pending = await CaptureStore.drafts.record(capture.id).get(txn);
+        if (category.trim().isEmpty) throw StateError('请选择分类');
+        if (capture.scope != s.captureScope ||
+            pending?['scope'] != capture.scope ||
+            type != typeExpense ||
+            owner != null) {
+          throw StateError('待确认记录已处理或账户已切换');
+        }
       }
-    }
+      final raw = id == null ? null : await s.db.entries.record(id).get(txn);
+      final existing = raw == null ? null : Entry.fromJson(Map.of(raw));
+      if (capture != null &&
+          id != null &&
+          (existing == null ||
+              !existing.reserved ||
+              existing.deleted ||
+              existing.owner != s.userId ||
+              existing.amount != amount)) {
+        throw StateError('预扣状态已变化，请重新核对');
+      }
+      var entry = Entry(
+        id: id ?? capture?.id ?? newRecordId(),
+        household: existing?.household ?? s.householdId,
+        owner: existing?.owner ?? owner ?? s.userId,
+        type: type,
+        amount: amount,
+        category: category,
+        occurredOn: occurredOn,
+        reserved: reserved ?? existing?.reserved ?? false,
+        title: title ?? existing?.title ?? '',
+        created: existing?.created ?? DateTime.now().toUtc().toIso8601String(),
+        updated: existing?.updated ?? '',
+        pending: !_local,
+      );
+      if (_local) {
+        entry = Entry.fromJson(await _putLocal('entries', entry.toLocal(), client: txn));
+      } else {
+        await s.db.putLocal('entries', entry.toLocal(), client: txn);
+        await s.db.enqueue('entries', entry.toApi(), client: txn);
+      }
 
+      // the simulated partner's notes would be private to them anyway; in
+      // relay mode notes stay on this phone, they are never published
+      if (note != null && entry.owner == s.userId) {
+        final hadNote = await s.db.notes.record(entry.id).exists(txn);
+        if (note.isNotEmpty || hadNote) {
+          final body = {'id': entry.id, 'entry': entry.id, 'owner': entry.owner, 'note': note};
+          await s.db.putLocal('entry_details', {...body, '_pending': !_local}, client: txn);
+          if (!_local) await s.db.enqueue('entry_details', body, client: txn);
+        }
+      }
+
+      if (capture != null) {
+        if (capture.merchant.isNotEmpty) await CaptureStore.choices.record(capture.merchantKey).put(txn, category);
+        await CaptureStore.drafts.record(capture.id).delete(txn);
+      }
+      return entry;
+    });
     _kick();
     return entry;
   }
@@ -136,7 +165,9 @@ class Repository {
     String? category,
     String? title,
     String? note,
+    Capture? capture,
   }) => saveEntry(
+    capture: capture,
     id: e.id,
     type: typeExpense,
     amount: amount,

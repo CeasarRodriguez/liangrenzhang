@@ -31,6 +31,15 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".PaymentListener"
+            android:label="两人账 · 自动记账"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- Long-lived connection that delivers budget alerts in the background. -->
         <service
             android:name=".AlertService"
@@ -57,6 +66,9 @@
             android:value="2" />
     </application>
     <queries>
+        <intent>
+            <action android:name="android.provider.Telephony.SMS_DELIVER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

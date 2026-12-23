@@ -5,6 +5,8 @@ import { notificationManager } from '@kit.NotificationKit';
 import { pushService } from '@kit.PushKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
+import { PaymentBall } from './PaymentBall';
+
 const TAG = 'NativeBridge';
 
 /**
@@ -15,12 +17,23 @@ const TAG = 'NativeBridge';
 class NativeHandler implements MethodCallHandler {
   private context: common.UIAbilityContext;
 
-  constructor(context: common.UIAbilityContext) {
+  private ball: PaymentBall;
+
+  constructor(context: common.UIAbilityContext, channel: MethodChannel) {
     this.context = context;
+    this.ball = new PaymentBall(context, channel);
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     switch (call.method) {
+      case 'configureCapture':
+      case 'stopCapture':
+      case 'captureStatus':
+      case 'readCaptures':
+      case 'ackCaptures':
+        this.ball.handle(call).then((data: Object) => result.success(data))
+          .catch(() => result.error('capture', '消费识别不可用', null));
+        break;
       case 'platform':
         result.success('ohos');
         break;
@@ -65,5 +78,5 @@ class NativeHandler implements MethodCallHandler {
 
 export function registerNativeBridge(engine: FlutterEngine, context: common.UIAbilityContext): void {
   const channel = new MethodChannel(engine.dartExecutor, 'couple_ledger/native');
-  channel.setMethodCallHandler(new NativeHandler(context));
+  channel.setMethodCallHandler(new NativeHandler(context, channel));
 }

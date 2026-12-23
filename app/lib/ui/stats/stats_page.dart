@@ -8,7 +8,8 @@ import '../../core/money.dart';
 import '../../core/theme.dart';
 import '../../data/models.dart';
 import '../../providers.dart';
-import '../records/records_page.dart' show OwnerFilter;
+import '../records/records_page.dart';
+import '../../core/entry_filter.dart';
 import '../widgets.dart';
 
 class StatsPage extends ConsumerStatefulWidget {
@@ -29,20 +30,36 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     final entries = ref.watch(entriesProvider).value ?? const <Entry>[];
     final theme = Theme.of(context);
 
-    final monthExpenses = entries.where((e) {
-      if (e.month != month || !e.isExpense) return false;
-      return switch (_who) {
-        OwnerFilter.all => true,
-        OwnerFilter.me => e.owner == uid,
-        OwnerFilter.partner => e.owner != uid,
-      };
-    });
-    final byCategory = <String, int>{};
-    for (final e in monthExpenses) {
-      byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount;
+    final sorted = expenseSections(filterEntries(entries, month, _who, uid, expensesOnly: true));
+    final total = sorted.fold<int>(0, (n, c) => n + c.amount);
+    final colors = <Color>[];
+    for (final c in sorted) {
+      var color = c.grouped ? const Color(0xff78909c) : categoryOf(typeExpense, c.categories.first).color;
+      var hue = HSLColor.fromColor(color).hue;
+      for (
+        var attempt = 0;
+        attempt < 20 &&
+            colors.any((used) {
+              final diff = (HSLColor.fromColor(used).hue - hue).abs();
+              return diff < 21 || diff > 339;
+            });
+        attempt++
+      ) {
+        hue = (hue + 137.5) % 360;
+        color = HSLColor.fromAHSL(1, hue, .56, .52).toColor();
+      }
+      colors.add(color);
     }
-    final sorted = byCategory.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    final total = sorted.fold(0, (a, e) => a + e.value);
+    void details(int i) {
+      if (i < 0 || i >= sorted.length || ModalRoute.of(context)?.isCurrent != true) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CategoryDetailsPage(month: month, who: _who, section: sorted[i]),
+        ),
+      );
+    }
+
     final goals = ref.watch(goalsProvider).value ?? const <GoalRecord>[];
     final fixed = _who == OwnerFilter.partner
         ? const <FixedExpense>[]
@@ -87,47 +104,66 @@ class _StatsPageState extends ConsumerState<StatsPage> {
                             centerSpaceRadius: 56,
                             pieTouchData: PieTouchData(
                               touchCallback: (event, response) {
-                                setState(() => _touched = response?.touchedSection?.touchedSectionIndex);
+                                final i = response?.touchedSection?.touchedSectionIndex;
+                                setState(() => _touched = event.isInterestedForInteractions ? i : null);
+                                if (event is FlTapUpEvent && i != null) details(i);
                               },
                             ),
                             sections: [
                               for (var i = 0; i < sorted.length; i++)
                                 PieChartSectionData(
-                                  value: sorted[i].value.toDouble(),
-                                  color: categoryOf(typeExpense, sorted[i].key).color,
+                                  value: sorted[i].amount.toDouble(),
+                                  color: colors[i],
                                   radius: _touched == i ? 40 : 32,
                                   showTitle: false,
                                 ),
                             ],
                           ),
                         ),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('总支出', style: TextStyle(fontSize: 12, color: theme.colorScheme.outline)),
-                            Text(yuan(total), style: const TextStyle(fontWeight: FontWeight.w700)),
-                          ],
+                        IgnorePointer(
+                          child: SizedBox(
+                            width: 100,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text('总支出', style: TextStyle(fontSize: 12, color: theme.colorScheme.outline)),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(yuan(total), style: const TextStyle(fontWeight: FontWeight.w700)),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 12),
-                  for (final e in sorted)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          CategoryAvatar(type: typeExpense, category: e.key, size: 32),
-                          const SizedBox(width: 12),
-                          Text(e.key),
-                          const SizedBox(width: 8),
-                          Text(
-                            '${(e.value * 100 / total).toStringAsFixed(1)}%',
-                            style: TextStyle(fontSize: 12, color: theme.colorScheme.outline),
-                          ),
-                          const Spacer(),
-                          Text(yuan(e.value), style: const TextStyle(fontWeight: FontWeight.w600)),
-                        ],
+                  for (var i = 0; i < sorted.length; i++)
+                    InkWell(
+                      onTap: () => details(i),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              sorted[i].grouped
+                                  ? Icons.more_horiz_rounded
+                                  : categoryOf(typeExpense, sorted[i].categories.first).icon,
+                              color: colors[i],
+                              size: 24,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(child: Text(sorted[i].name, overflow: TextOverflow.ellipsis)),
+                            Text(
+                              '${(sorted[i].amount * 100 / total).toStringAsFixed(1)}%',
+                              style: TextStyle(fontSize: 12, color: theme.colorScheme.outline),
+                            ),
+                            const SizedBox(width: 12),
+                            Text(yuan(sorted[i].amount), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            const Icon(Icons.chevron_right_rounded, size: 18),
+                          ],
+                        ),
                       ),
                     ),
                 ],

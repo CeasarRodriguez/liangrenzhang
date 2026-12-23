@@ -9,7 +9,7 @@ _dev_env_dir=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
 # shellcheck disable=SC1091
 [[ -f $_dev_env_dir/dev-env.local.sh ]] && source "$_dev_env_dir/dev-env.local.sh"
 unset _dev_env_dir
-export DEVTOOLS=${DEVTOOLS:-$HOME/DevTools}
+export DEVTOOLS=${PROJECT_TOOLS:-${DEVTOOLS:-$HOME/DevTools}}
 
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 export ANDROID_HOME=$DEVTOOLS/android-sdk

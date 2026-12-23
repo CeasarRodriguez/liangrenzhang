@@ -17,47 +17,55 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "couple_ledger/native")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "platform" -> result.success("android")
-                    "filesDir" -> result.success(filesDir.absolutePath)
-                    "appVersion" -> result.success(appVersion())
-                    "notificationsEnabled" -> result.success(notificationsEnabled())
-                    "requestNotificationPermission" -> requestNotificationPermission(result)
-                    "startAlertService" -> {
-                        AlertService.configure(
-                            this,
-                            baseUrl = call.argument<String>("baseUrl") ?: "",
-                            token = call.argument<String>("token") ?: "",
-                            userId = call.argument<String>("userId") ?: "",
-                            caPem = call.argument<String>("caPem") ?: "",
-                        )
-                        AlertService.start(this)
-                        result.success(null)
-                    }
-                    "stopAlertService" -> {
-                        AlertService.disable(this)
-                        result.success(null)
-                    }
-                    "isIgnoringBatteryOptimizations" -> {
-                        val pm = getSystemService(PowerManager::class.java)
-                        result.success(pm.isIgnoringBatteryOptimizations(packageName))
-                    }
-                    "requestIgnoreBatteryOptimizations" -> {
-                        startSafely(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
-                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
-                        )
-                        result.success(null)
-                    }
-                    "openAppSettings" -> {
-                        startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                        result.success(null)
-                    }
-                    else -> result.notImplemented()
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "couple_ledger/native")
+        PaymentListener.channel = java.lang.ref.WeakReference(channel)
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "captureStatus" -> result.success(PaymentListener.status(this, call.argument<String>("scope") ?: ""))
+                "configureCapture" -> result.success(PaymentListener.configure(this, call.argument<String>("scope") ?: "",
+                    call.argument<List<String>>("sources") ?: emptyList(), call.argument<String>("policy") ?: ""))
+                "stopCapture" -> result.success(PaymentListener.stop(this, call.argument<Boolean>("clear") == true))
+                "readCaptures" -> result.success(PaymentListener.read(this, call.argument<String>("scope") ?: ""))
+                "ackCaptures" -> result.success(PaymentListener.ack(this, call.argument<List<String>>("tokens") ?: emptyList()))
+                "openCaptureSettings" -> result.success(startSafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                "platform" -> result.success("android")
+                "filesDir" -> result.success(filesDir.absolutePath)
+                "appVersion" -> result.success(appVersion())
+                "notificationsEnabled" -> result.success(notificationsEnabled())
+                "requestNotificationPermission" -> requestNotificationPermission(result)
+                "startAlertService" -> {
+                    AlertService.configure(
+                        this,
+                        baseUrl = call.argument<String>("baseUrl") ?: "",
+                        token = call.argument<String>("token") ?: "",
+                        userId = call.argument<String>("userId") ?: "",
+                        caPem = call.argument<String>("caPem") ?: "",
+                    )
+                    AlertService.start(this)
+                    result.success(null)
                 }
+                "stopAlertService" -> {
+                    AlertService.disable(this)
+                    result.success(null)
+                }
+                "isIgnoringBatteryOptimizations" -> {
+                    val pm = getSystemService(PowerManager::class.java)
+                    result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    startSafely(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                    )
+                    result.success(null)
+                }
+                "openAppSettings" -> {
+                    startSafely(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(null)
+                }
+                else -> result.notImplemented()
             }
+        }
     }
 
     private fun appVersion(): String =
@@ -90,15 +98,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun startSafely(vararg intents: Intent) {
+    private fun startSafely(vararg intents: Intent): Boolean {
         for (intent in intents) {
             try {
                 startActivity(intent)
-                return
+                return true
             } catch (e: Exception) {
                 // try the next, more generic settings screen
             }
         }
+        return false
     }
 
     companion object {

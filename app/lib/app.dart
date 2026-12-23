@@ -33,6 +33,8 @@ class _AppRootState extends State<AppRoot> {
   Future<void> _switchMode(AppMode mode) async {
     final old = _services;
     if (old == null || old.mode == mode) return;
+    await old.pauseCapture();
+    await old.drainCaptures();
     await widget.env.writeMode(mode);
     setState(() => _services = null);
     // let the old screens unsubscribe before their database closes

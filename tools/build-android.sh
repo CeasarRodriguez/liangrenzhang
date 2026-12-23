@@ -23,8 +23,8 @@ for arg in "$@"; do
   esac
 done
 
-# shellcheck source=dev-env.sh
-source "$ROOT/tools/dev-env.sh"
+# shellcheck source=build-env.sh
+source "$ROOT/tools/build-env.sh"
 # shellcheck source=app-config.sh
 source "$ROOT/tools/app-config.sh"
 export FLUTTER_SUPPRESS_ANALYTICS=true

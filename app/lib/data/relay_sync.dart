@@ -115,7 +115,8 @@ class RelaySync implements SyncEngine {
   }
 
   /// Queues a local write for the partner's phone.
-  Future<void> publish(String collection, Map<String, Object?> record) => db.enqueue(collection, _shareable(record));
+  Future<void> publish(String collection, Map<String, Object?> record, {DatabaseClient? client}) =>
+      db.enqueue(collection, _shareable(record), client: client);
 
   /// Leaves the room on the server (best effort).
   Future<void> leave() async {

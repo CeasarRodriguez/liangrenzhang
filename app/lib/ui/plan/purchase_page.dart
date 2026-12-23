@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/budget.dart';
-import '../../core/categories.dart';
+import '../entry/category_picker.dart';
 import '../../core/money.dart';
 import '../../core/purchase.dart';
 import '../../core/theme.dart';
@@ -114,19 +114,7 @@ class _PurchasePageState extends ConsumerState<PurchasePage> {
                       prefixIcon: Icon(Icons.shopping_bag_outlined, size: 20),
                     ),
                   ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final c in expenseCategories)
-                        ChoiceChip(
-                          avatar: Icon(c.icon, size: 18, color: _category == c.name ? null : c.color),
-                          label: Text(c.name),
-                          selected: _category == c.name,
-                          onSelected: (_) => setState(() => _category = c.name),
-                        ),
-                    ],
-                  ),
+                  CategoryPicker(type: typeExpense, value: _category, onChanged: (c) => setState(() => _category = c)),
                 ],
               ),
             ),
@@ -184,9 +172,14 @@ class _ImpactCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Text(label, style: TextStyle(color: theme.colorScheme.outline))),
+          Expanded(
+            child: Text(label, style: TextStyle(color: theme.colorScheme.outline)),
+          ),
           Text(before),
-          const Padding(padding: EdgeInsets.symmetric(horizontal: 6), child: Icon(Icons.arrow_forward_rounded, size: 16)),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 6),
+            child: Icon(Icons.arrow_forward_rounded, size: 16),
+          ),
           Text(
             after,
             style: TextStyle(fontWeight: FontWeight.w600, color: bad ? AppColors.danger : null),
@@ -209,17 +202,9 @@ class _ImpactCard extends StatelessWidget {
               yuan(i.laterLimitAfter),
               bad: i.laterLimitAfter < i.laterLimitBefore,
             ),
-          row(
-            '计划期末能攒到',
-            yuan(i.projectedSavings + i.goalShrink),
-            yuan(i.projectedSavings),
-            bad: i.goalShrink > 0,
-          ),
+          row('计划期末能攒到', yuan(i.projectedSavings + i.goalShrink), yuan(i.projectedSavings), bad: i.goalShrink > 0),
           row('目前已攒', yuan(s.saved), yuan(i.savedAfter), bad: i.savedAfter < s.expectedSaved),
-          Text(
-            '按计划到本月底应攒到 ${yuan(s.expectedSaved)}',
-            style: TextStyle(fontSize: 12, color: theme.colorScheme.outline),
-          ),
+          Text('按计划到本月底应攒到 ${yuan(s.expectedSaved)}', style: TextStyle(fontSize: 12, color: theme.colorScheme.outline)),
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.all(14),

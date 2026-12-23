@@ -14,6 +14,7 @@ import '../goal/goal_page.dart';
 import '../legal/legal.dart';
 import '../widgets.dart';
 import 'notification_setup_page.dart';
+import '../entry/capture_pages.dart';
 import 'server_dialog.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -152,6 +153,14 @@ class SettingsPage extends ConsumerWidget {
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(const AlertsHistoryPage()),
                 ),
+                if (s.isAndroid || s.isHarmony)
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined),
+                    title: Text(s.isAndroid ? '自动记账' : '闪控球记账'),
+                    subtitle: Text(s.isAndroid ? '从支付通知识别消费，确认后入账' : '点击闪控球识别付款页面'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => push(const CaptureSettingsPage()),
+                  ),
                 if (s.mode == AppMode.online)
                   ListTile(
                     leading: const Icon(Icons.notifications_active_outlined),
@@ -237,7 +246,8 @@ class SettingsPage extends ConsumerWidget {
                       ),
                     );
                     if (ok != true) return;
-                    await s.env.withdrawPrivacy();
+                    await s.pauseCapture(clear: true);
+                    await s.env.withdrawPrivacy(s.db);
                     await SystemNavigator.pop();
                   },
                 ),

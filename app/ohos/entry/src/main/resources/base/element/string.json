@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "capture_reason",
+      "value": "点击闪控球时识别付款页面，截图仅在本机处理"
+    },
+    {
       "name": "module_desc",
       "value": "两人账"
     },

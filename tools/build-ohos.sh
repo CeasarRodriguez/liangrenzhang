@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # 构建并签名鸿蒙安装包（HAP），产物在 dist/ohos/。
 #
-# 鸿蒙的 hvigor 不接受包含中文的项目路径，所以先把 app/ 同步到一个纯英文路径的
-# 镜像目录里构建；构建出未签名的 HAP 后，用 SDK 自带的 hap-sign-tool 签名。
+# 使用项目内独立构建目录，避免修改源码的签名配置。中文路径的适配见 docs/消费识别与验收.md。
 #
 # 用法：tools/build-ohos.sh                # 正式构建（release 模式，调试证书签名）
 #       tools/build-ohos.sh --debug        # debug 模式
@@ -12,6 +11,7 @@
 #                                          # 两人同步默认用 tools/relay/ 里作者的服务器转发，RELAY_URL= 可关闭
 #       tools/build-ohos.sh --store        # 上架华为应用市场：公开版，打 .app 包，用发布证书和发布 Profile
 #                                          #（~/.couple-ledger-keys/harmony/release.cer、release.p7b）签名
+#       HARMONY_RELEASE_PROFILE=/绝对路径/新版.p7b tools/build-ohos.sh --store  # 保留旧 Profile
 # 签名材料见 tools/setup-signing.sh 与 docs/鸿蒙签名与推送.md
 set -euo pipefail
 
@@ -32,12 +32,12 @@ for arg in "$@"; do
   esac
 done
 
-# shellcheck source=dev-env.sh
-source "$ROOT/tools/dev-env.sh"
+# shellcheck source=build-env.sh
+source "$ROOT/tools/build-env.sh"
 # shellcheck source=app-config.sh
 source "$ROOT/tools/app-config.sh"
 export FLUTTER_SUPPRESS_ANALYTICS=true
-MIRROR=${OHOS_BUILD_MIRROR:-$DEVTOOLS/build/couple-ledger}
+MIRROR=${OHOS_BUILD_MIRROR:-$ROOT/dist/.build-env/ohos}
 
 mkdir -p "$MIRROR"
 # build outputs and package caches stay in the mirror between runs
@@ -69,7 +69,7 @@ sign_tool="$DEVECO_SDK_HOME/default/openharmony/toolchains/lib/hap-sign-tool.jar
 
 if $STORE; then
   cert="$KEYS_DIR/harmony/release.cer"
-  profile="$KEYS_DIR/harmony/release.p7b"
+  profile=${HARMONY_RELEASE_PROFILE:-$KEYS_DIR/harmony/release.p7b}
   [[ -f $cert && -f $profile ]] || { echo "缺少发布证书 $cert 或发布 Profile ${profile}，见 docs/鸿蒙签名与推送.md" >&2; exit 1; }
   # shellcheck disable=SC1091
   source "$KEYS_DIR/passwords.env"

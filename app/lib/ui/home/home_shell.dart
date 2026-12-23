@@ -23,6 +23,7 @@ class HomeShell extends ConsumerStatefulWidget {
 
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _tab = 0;
+  late final _native = ref.read(servicesProvider).native;
   late final AppLifecycleListener _lifecycle;
   StreamSubscription<AlertItem>? _alertSub;
   StreamSubscription<AlertItem>? _offlineAlertSub;
@@ -35,9 +36,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       _alertSub = next.value?.newAlerts.listen(_showAlert);
     }, fireImmediately: true);
     _offlineAlertSub = ref.read(servicesProvider).offline?.newAlerts.listen(_showAlert);
+    _native.onCaptureChanged(_refreshCaptures);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _refreshCaptures();
+    });
     _lifecycle = AppLifecycleListener(
       onResume: () {
         final s = ref.read(servicesProvider);
+        _refreshCaptures();
         s.sync?.syncNow();
         s.registerDevice();
         _monthlyCheck();
@@ -57,8 +63,22 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     ref.listenManual(goalsProvider, onLoaded, fireImmediately: true);
   }
 
+  Future<void> _refreshCaptures() async {
+    if (!mounted) return;
+    final s = ref.read(servicesProvider);
+    try {
+      final draft = await s.drainCaptures();
+      if (mounted && draft != null && draft.scope == s.captureScope) {
+        await showEntryEditor(context, capture: draft);
+      }
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('暂时无法读取待确认消费，请稍后重试')));
+    }
+  }
+
   @override
   void dispose() {
+    _native.onCaptureChanged(null);
     _lifecycle.dispose();
     _alertSub?.cancel();
     _offlineAlertSub?.cancel();
@@ -161,7 +181,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       ),
     );
     if (record == true && mounted) {
-      await showEntryEditor(context, initialType: typeIncome, initialDate: DateTime(last.year, last.month, last.daysIn));
+      await showEntryEditor(
+        context,
+        initialType: typeIncome,
+        initialDate: DateTime(last.year, last.month, last.daysIn),
+      );
     }
   }
 

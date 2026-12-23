@@ -9,6 +9,7 @@ import '../../core/theme.dart';
 import '../../data/models.dart';
 import '../../providers.dart';
 import '../entry/entry_editor.dart';
+import '../entry/capture_pages.dart';
 import '../goal/goal_page.dart';
 import '../plan/purchase_page.dart';
 import '../widgets.dart';
@@ -22,6 +23,7 @@ class HomePage extends ConsumerWidget {
     final entries = ref.watch(entriesProvider).value ?? const <Entry>[];
     final unread = (ref.watch(alertsProvider).value ?? const <AlertItem>[]).where((a) => !a.read).toList();
     final budget = ref.watch(currentBudgetProvider);
+    final pending = ref.watch(capturesProvider).value?.length ?? 0;
 
     return Scaffold(
       appBar: AppBar(
@@ -36,6 +38,17 @@ class HomePage extends ConsumerWidget {
           children: [
             if (unread.isNotEmpty) ...[
               _AlertBanner(alert: unread.first, more: unread.length - 1),
+              const SizedBox(height: 12),
+            ],
+            if (pending > 0) ...[
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.receipt_long_rounded),
+                  title: Text('发现 $pending 笔消费待确认'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PendingPage())),
+                ),
+              ),
               const SizedBox(height: 12),
             ],
             if (budget.snapshot == null)
@@ -331,9 +344,7 @@ class _PurchaseCard extends StatelessWidget {
                 const Text('想买大件？先算一算', style: TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 2),
                 Text(
-                  reservations.isEmpty
-                      ? '输入价格，看看对本月额度和攒钱目标的影响'
-                      : '预扣中 ${reservations.length} 笔，共 ${yuan(total)}',
+                  reservations.isEmpty ? '输入价格，看看对本月额度和攒钱目标的影响' : '预扣中 ${reservations.length} 笔，共 ${yuan(total)}',
                   style: TextStyle(
                     fontSize: 13,
                     color: reservations.isEmpty ? theme.colorScheme.outline : AppColors.warning,

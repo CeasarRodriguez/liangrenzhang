@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/badges.dart';
 import 'core/budget.dart';
 import 'data/models.dart';
+import 'data/capture.dart';
 import 'data/repository.dart';
 import 'data/services.dart';
 import 'data/sync.dart';
@@ -51,6 +52,12 @@ final syncStatusProvider = StreamProvider<SyncStatus>((ref) {
 final outboxCountProvider = StreamProvider<int>((ref) => ref.watch(servicesProvider).db.watchOutboxCount());
 
 final entriesProvider = StreamProvider<List<Entry>>((ref) => ref.watch(servicesProvider).db.watchEntries());
+
+final capturesProvider = StreamProvider<List<Capture>>((ref) {
+  ref.watch(sessionProvider);
+  final services = ref.watch(servicesProvider);
+  return services.captures.watch(services.captureScope);
+});
 
 final notesProvider = StreamProvider<Map<String, String>>((ref) => ref.watch(servicesProvider).db.watchNotes());
 

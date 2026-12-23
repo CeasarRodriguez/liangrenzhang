@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/models.dart';
 import 'budget.dart';
 
 class Category {
@@ -32,5 +33,27 @@ const incomeCategories = [
 
 List<Category> categoriesFor(String type) => type == typeIncome ? incomeCategories : expenseCategories;
 
-Category categoryOf(String type, String name) =>
-    categoriesFor(type).where((c) => c.name == name).firstOrNull ?? categoriesFor(type).last;
+Category categoryOf(String type, String name) {
+  final preset = categoriesFor(type).where((c) => c.name == name).firstOrNull;
+  if (preset != null) return preset;
+  final hue = name.runes.fold<int>(0, (h, r) => (h * 31 + r) % 360);
+  return Category(name, Icons.label_rounded, HSLColor.fromAHSL(1, hue.toDouble(), .55, .48).toColor());
+}
+
+String? categoryError(String input) {
+  final name = input.trim();
+  if (name.isEmpty) return '请输入分类名称';
+  if (name.runes.length > 20) return '分类名称最多 20 个字符';
+  if (const {'其他', '其它', '自定义', '其他（历史）'}.contains(name)) return '这是保留名称，请换一个';
+  if (RegExp(r'[\x00-\x1f\x7f]').hasMatch(name)) return '请使用单行文字';
+  return null;
+}
+
+List<String> customHistory(Iterable<Entry> entries, String type) {
+  final presets = categoriesFor(type).map((c) => c.name).toSet();
+  // watchEntries already sorts by occurrence date and creation time.
+  return {
+    for (final e in entries)
+      if (!e.deleted && e.type == type && !presets.contains(e.category) && e.category.isNotEmpty) e.category,
+  }.toList();
+}

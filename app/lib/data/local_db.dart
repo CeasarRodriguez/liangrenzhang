@@ -1,6 +1,7 @@
 import 'package:sembast/sembast.dart';
 
 import 'models.dart';
+import 'capture.dart';
 
 /// Local cache of everything the app shows, so it works offline and
 /// renders instantly. With a server, the server stays the source of truth;
@@ -61,8 +62,8 @@ class LocalDb {
 
   Future<void> deleteRemote(String collection, String id) => storeFor(collection).record(id).delete(db);
 
-  Future<void> putLocal(String collection, Json record) =>
-      storeFor(collection).record(record['id'] as String).put(db, _clean(record));
+  Future<void> putLocal(String collection, Json record, {DatabaseClient? client}) =>
+      storeFor(collection).record(record['id'] as String).put(client ?? db, _clean(record));
 
   static Map<String, Object?> _clean(Json r) {
     final out = <String, Object?>{};
@@ -77,8 +78,8 @@ class LocalDb {
   // ---------------------------------------------------------------------------
   // outbox
 
-  Future<void> enqueue(String collection, Json body) =>
-      outbox.add(db, {'collection': collection, 'body': body, 'queued_at': DateTime.now().toIso8601String()});
+  Future<void> enqueue(String collection, Json body, {DatabaseClient? client}) =>
+      outbox.add(client ?? db, {'collection': collection, 'body': body, 'queued_at': DateTime.now().toIso8601String()});
 
   Future<List<RecordSnapshot<int, Map<String, Object?>>>> pendingOps() =>
       outbox.find(db, finder: Finder(sortOrders: [SortOrder(Field.key)]));
@@ -154,6 +155,7 @@ class LocalDb {
         await store.delete(txn);
       }
       await outbox.delete(txn);
+      await CaptureStore.clear(txn);
       final keys = await settings.findKeys(txn);
       for (final k in keys) {
         if (k.startsWith('sync:') || k.startsWith('relay:') || k == 'auth') await settings.record(k).delete(txn);

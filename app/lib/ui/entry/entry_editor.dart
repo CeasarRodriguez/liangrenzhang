@@ -8,17 +8,25 @@ import '../../core/dates.dart';
 import '../../core/money.dart';
 import '../../core/theme.dart';
 import '../../data/models.dart';
+import '../../data/capture.dart';
 import '../../data/offline.dart';
 import '../../providers.dart';
 import '../widgets.dart';
+import 'category_picker.dart';
 
-Future<void> showEntryEditor(BuildContext context, {Entry? entry, String? initialType, DateTime? initialDate}) {
+Future<void> showEntryEditor(
+  BuildContext context, {
+  Entry? entry,
+  String? initialType,
+  DateTime? initialDate,
+  Capture? capture,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (_) => EntryEditor(entry: entry, initialType: initialType, initialDate: initialDate),
+    builder: (_) => EntryEditor(entry: entry, initialType: initialType, initialDate: initialDate, capture: capture),
   );
 }
 
@@ -36,7 +44,9 @@ void openEntry(BuildContext context, WidgetRef ref, Entry e) {
 }
 
 class EntryEditor extends ConsumerStatefulWidget {
-  const EntryEditor({super.key, this.entry, this.initialType, this.initialDate});
+  const EntryEditor({super.key, this.entry, this.initialType, this.initialDate, this.capture});
+
+  final Capture? capture;
 
   final Entry? entry;
 
@@ -58,6 +68,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
 
   /// Offline trial only: record as the simulated partner.
   bool _asPartner = false;
+  bool _saving = false;
   final _amount = TextEditingController();
   final _note = TextEditingController();
   final _title = TextEditingController();
@@ -72,6 +83,13 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     _type = e?.type ?? widget.initialType ?? typeExpense;
     _category = e?.category ?? categoriesFor(_type).first.name;
     _date = e == null ? (widget.initialDate ?? today()) : parseIsoDate(e.occurredOn);
+    final draft = widget.capture;
+    if (draft != null) {
+      _amount.text = centsToInput(draft.amount);
+      _category = draft.category;
+      _note.text = draft.merchant;
+      _date = parseIsoDate(draft.day);
+    }
     if (e != null) {
       _amount.text = centsToInput(e.amount);
       _note.text = ref.read(notesProvider).value?[e.id] ?? '';
@@ -117,17 +135,62 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      await runGuarded(context, _saveOnce);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _saveOnce() async {
     final cents = _cents();
     if (cents == null) return;
     final repo = ref.read(repositoryProvider);
+    final draft = widget.capture;
+    if (draft != null) {
+      if (ref.read(entriesProvider).value == null ||
+          ref.read(goalsProvider).value == null ||
+          ref.read(capturesProvider).value == null) {
+        return showMessage(context, '账本正在加载，请稍后再确认');
+      }
+      final matches = (ref.read(entriesProvider).value ?? const <Entry>[]).where(
+        (e) => e.isExpense && !e.reserved && e.amount == cents && e.occurredOn == isoDate(_date),
+      );
+      final others = ref.read(capturesProvider).value ?? const <Capture>[];
+      final similar = others.any((e) => e.id != draft.id && draft.closeTo(e));
+      if (matches.isNotEmpty || similar) {
+        final me = ref.read(currentUserIdProvider);
+        final keep = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('可能重复记账'),
+            scrollable: true,
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final e in matches)
+                  Text('${e.owner == me ? "我" : "TA"} · ${e.category} · ${yuan(e.amount)} · ${e.occurredOn}'),
+                if (similar) const Text('待确认中还有金额相同、时间接近的消费。'),
+                const Text('确定这是另一笔消费吗？'),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('返回核对')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('另记一笔')),
+            ],
+          ),
+        );
+        if (!mounted || keep != true) return;
+      }
+    }
 
     // a new expense with the amount of a reservation is most likely the purchase itself
     if (!_editing && _type == typeExpense) {
       final owner = _asPartner ? offlinePartnerId : ref.read(currentUserIdProvider);
-      final matches = ref
-          .read(reservationsProvider)
-          .where((r) => r.owner == owner && r.amount == cents)
-          .toList();
+      final matches = ref.read(reservationsProvider).where((r) => r.owner == owner && r.amount == cents).toList();
       if (matches.isNotEmpty) {
         final choice = await _askDuplicate(matches);
         if (choice == null || !mounted) return;
@@ -136,11 +199,18 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
           final note = _note.text.trim();
           await repo.confirmReservation(
             reservation,
+            capture: draft,
             occurredOn: isoDate(_date),
             amount: cents,
             // keep the reservation's category unless one was chosen here
             category: _categoryPicked ? _category : null,
-            note: note.isEmpty ? null : note,
+            note:
+                note.isEmpty ||
+                    (draft != null &&
+                        note == draft.merchant &&
+                        (ref.read(notesProvider).value?[reservation.id] ?? '').isNotEmpty)
+                ? null
+                : note,
           );
           if (mounted) {
             showMessage(context, '已把预扣「${reservation.title}」记为已购买，没有重复记账');
@@ -160,6 +230,8 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
         final record = await _askFixed(fixed.first);
         if (record == null || !mounted) return;
         if (!record) {
+          if (draft != null) await repo.s.captures.ignore(draft);
+          if (!mounted) return;
           showMessage(context, '「${fixed.first.name}」每月自动扣，不用再记');
           Navigator.pop(context);
           return;
@@ -167,7 +239,9 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
       }
     }
 
+    if (_category.isEmpty) return showMessage(context, '请选择分类');
     await repo.saveEntry(
+      capture: draft,
       id: widget.entry?.id,
       owner: _asPartner ? offlinePartnerId : null,
       type: _type,
@@ -190,9 +264,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
           child: Text(
-            matches.length == 1
-                ? '你有一笔同样金额的预扣「${matches.single.title}」，这笔是不是就是它？'
-                : '你有几笔同样金额的预扣，这笔是其中之一吗？',
+            matches.length == 1 ? '你有一笔同样金额的预扣「${matches.single.title}」，这笔是不是就是它？' : '你有几笔同样金额的预扣，这笔是其中之一吗？',
             style: const TextStyle(height: 1.5),
           ),
         ),
@@ -293,6 +365,10 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
                   helperText: '物品名两人都能看到',
                 ),
               ),
+            ] else if (widget.capture != null) ...[
+              Text('确认消费 · ${widget.capture!.label}', style: theme.textTheme.titleMedium),
+              const Text('核对金额和日期，确认后计入家庭支出。'),
+              if (_category.isEmpty) const Text('请选择分类'),
             ] else
               SegmentedButton<String>(
                 segments: const [
@@ -302,7 +378,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
                 selected: {_type},
                 onSelectionChanged: (v) => _setType(v.first),
               ),
-            if (offline && !_editing) ...[
+            if (offline && !_editing && widget.capture == null) ...[
               const SizedBox(height: 12),
               SegmentedButton<bool>(
                 segments: const [
@@ -316,7 +392,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
             const SizedBox(height: 16),
             TextField(
               controller: _amount,
-              autofocus: !_editing,
+              autofocus: !_editing && widget.capture == null,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
               textAlign: TextAlign.center,
@@ -331,21 +407,13 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
               ),
             ),
             const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final c in categoriesFor(_type))
-                  ChoiceChip(
-                    avatar: Icon(c.icon, size: 18, color: _category == c.name ? null : c.color),
-                    label: Text(c.name),
-                    selected: _category == c.name,
-                    onSelected: (_) => setState(() {
-                      _category = c.name;
-                      _categoryPicked = true;
-                    }),
-                  ),
-              ],
+            CategoryPicker(
+              type: _type,
+              value: _category,
+              onChanged: (category) => setState(() {
+                _category = category;
+                _categoryPicked = true;
+              }),
             ),
             const SizedBox(height: 16),
             ListTile(
@@ -367,15 +435,20 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
               ),
             const SizedBox(height: 12),
             if (_reserved) ...[
-              FilledButton.icon(
-                onPressed: _bought,
-                icon: const Icon(Icons.check_rounded),
-                label: const Text('已经买了'),
-              ),
+              FilledButton.icon(onPressed: _bought, icon: const Icon(Icons.check_rounded), label: const Text('已经买了')),
               const SizedBox(height: 8),
               OutlinedButton(onPressed: _save, child: const Text('保存修改（继续预扣）')),
             ] else
-              FilledButton(onPressed: _save, child: Text(_editing ? '保存修改' : '记下来')),
+              FilledButton(
+                onPressed: _saving ? null : _save,
+                child: Text(
+                  _editing
+                      ? '保存修改'
+                      : widget.capture == null
+                      ? '记下来'
+                      : '确认入账',
+                ),
+              ),
             if (_editing) ...[
               const SizedBox(height: 8),
               TextButton(

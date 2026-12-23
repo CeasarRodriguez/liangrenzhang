@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+const privacyPolicyVersion = '2026-12-23';
+
 /// Thin bridge to the platform code (Kotlin on Android, ArkTS on HarmonyOS).
 /// We avoid third-party plugins so the same Dart code runs on both.
 class NativeBridge {
@@ -36,6 +38,35 @@ class NativeBridge {
   Future<bool> requestNotificationPermission() async => await _call<bool>('requestNotificationPermission') ?? false;
 
   Future<bool> notificationsEnabled() async => await _call<bool>('notificationsEnabled') ?? false;
+
+  // ---- Payment capture. Native storage survives a Flutter engine restart.
+  void onCaptureChanged(Future<void> Function()? callback) {
+    _channel.setMethodCallHandler(
+      callback == null
+          ? null
+          : (call) async {
+              if (call.method == 'captureChanged') await callback();
+            },
+    );
+  }
+
+  Future<Map<String, dynamic>> captureStatus(String scope) async =>
+      Map<String, dynamic>.from(await _call<Map>('captureStatus', {'scope': scope}) ?? {});
+  Future<bool> configureCapture(String scope, List<String> sources) async =>
+      await _call<bool>('configureCapture', {'scope': scope, 'sources': sources, 'policy': privacyPolicyVersion}) ??
+      false;
+  Future<bool> openCaptureSettings() async => await _call<bool>('openCaptureSettings') ?? false;
+  Future<List<Map<String, dynamic>>> readCaptures(String scope) async {
+    final rows = await _call<List>('readCaptures', {'scope': scope});
+    return [
+      for (final row in rows ?? [])
+        if (row is Map) Map<String, dynamic>.from(row),
+    ];
+  }
+
+  Future<void> ackCaptures(String scope, List<String> tokens) =>
+      _call<void>('ackCaptures', {'scope': scope, 'tokens': tokens});
+  Future<void> stopCapture({bool clear = false}) => _call<void>('stopCapture', {'clear': clear});
 
   // ---- Android: long-lived alert connection -------------------------------
 

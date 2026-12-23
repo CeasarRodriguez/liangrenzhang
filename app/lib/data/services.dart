@@ -8,6 +8,7 @@ import 'package:sembast/sembast_io.dart';
 
 import '../core/ids.dart';
 import 'api.dart';
+import 'capture.dart';
 import 'local_db.dart';
 import 'native.dart';
 import 'offline.dart';
@@ -82,14 +83,25 @@ class AppEnv {
 
   Future<void> acceptPrivacy() => _consentFile.writeAsString(privacyPolicyVersion);
 
-  Future<void> withdrawPrivacy() async {
+  Future<void> withdrawPrivacy(LocalDb active) async {
     if (await _consentFile.exists()) await _consentFile.delete();
+    await native.stopCapture(clear: true);
+    for (final name in ['ledger.db', 'ledger-relay.db', 'ledger-offline.db']) {
+      final path = '$dir/$name';
+      if (!await File(path).exists()) continue;
+      if (active.db.path == path) {
+        await active.db.transaction(CaptureStore.clear);
+        continue;
+      }
+      final db = await databaseFactoryIo.openDatabase(path);
+      try {
+        await db.transaction(CaptureStore.clear);
+      } finally {
+        await db.close();
+      }
+    }
   }
 }
-
-/// Bump with every change of the privacy policy or user agreement that
-/// users must agree to again.
-const privacyPolicyVersion = '2026-10-16';
 
 enum SessionStage {
   needsServer,
@@ -172,6 +184,31 @@ class AppServices {
   final _syncChanged = StreamController<SyncEngine?>.broadcast();
   Stream<SyncEngine?> get syncChanges => _syncChanged.stream;
 
+  late final captures = CaptureStore(db.db);
+  String get captureScope =>
+      session.value.stage != SessionStage.ready ? '' : captureHash('${mode.name}:$serverUrl:$householdId:$userId');
+
+  // Serialize drains, including events received while acknowledging the previous batch.
+  Future<void> _drain = Future.value();
+  Future<Capture?> drainCaptures() {
+    final scope = captureScope;
+    final next = _drain.then((_) async {
+      if (scope.isEmpty || scope != captureScope) return null;
+      final rows = await native.readCaptures(scope);
+      if (scope != captureScope) return null;
+      final open = await captures.ingest(scope, rows);
+      if (rows.isNotEmpty) await native.ackCaptures(scope, rows.map((r) => r['token'] as String).toList());
+      return open;
+    });
+    _drain = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<void> pauseCapture({bool clear = false}) async {
+    await native.stopCapture(clear: clear);
+    await _drain;
+  }
+
   bool get isAndroid => platform == 'android';
   bool get isHarmony => platform == 'ohos';
 
@@ -218,6 +255,7 @@ class AppServices {
       return;
     }
     if (!pb.authStore.isValid) {
+      await native.stopCapture(clear: true);
       session.value = const Session(SessionStage.loggedOut);
       return;
     }
@@ -296,8 +334,9 @@ class AppServices {
   }
 
   Future<void> logout() async {
-    if (offline != null) return offline!.reset();
     if (mode == AppMode.relay) return unpair();
+    await pauseCapture(clear: true);
+    if (offline != null) return offline!.reset();
     await _stopSync();
     if (isAndroid) await native.stopAlertService();
     pb.authStore.clear();
@@ -319,6 +358,8 @@ class AppServices {
     final kept = candidates.where((p) => used.contains(pemSha256(p))).toList();
 
     await _stopSync();
+    await pauseCapture(clear: true);
+    if (normalized != serverUrl) await db.db.transaction(CaptureStore.clear);
     await db.setSetting('server_url', normalized);
     await db.setSetting('server_pins', kept.isEmpty ? null : kept);
     serverUrl = normalized;
@@ -482,6 +523,7 @@ class AppServices {
   /// Relay mode: leaves the room and deletes this phone's data. The
   /// partner's phone keeps its copy.
   Future<void> unpair() async {
+    await pauseCapture(clear: true);
     await relay?.leave();
     await _stopSync();
     relay = null;

@@ -34,6 +34,7 @@ Future<void> main() async {
 
   // nothing (no database, no network) runs before the user agrees
   if (await env.privacyAccepted()) return start();
+  await native.stopCapture(clear: true);
   runApp(
     PrivacyConsentApp(
       onAccepted: () async {

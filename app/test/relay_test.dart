@@ -132,6 +132,7 @@ Future<List<Entry>> entriesOf(AppServices s) async =>
     (await s.db.entries.find(s.db.db)).map((r) => Entry.fromJson(Map.of(r.value))).toList();
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('pairing code', () {
     test('round trips and tolerates formatting', () {
       for (var i = 0; i < 50; i++) {
@@ -241,6 +242,38 @@ void main() {
           // already closed by the test
         }
       }
+    });
+
+    test('only the confirmed entry is shared, without payment metadata or private merchant', () async {
+      await a.captures.ingest(a.captureScope, [
+        {
+          'token': 'test',
+          'source': 'wechat',
+          'scope': a.captureScope,
+          'merchant': '清晨咖啡',
+          'channel': 'wechat',
+          'amount': 2500,
+          'time': DateTime.now().millisecondsSinceEpoch,
+        },
+      ]);
+      final draft = (await a.captures.watch(a.captureScope).first).single;
+      await settle([a, b]);
+      expect(await entriesOf(b), isEmpty);
+      await Repository(a).saveEntry(
+        type: typeExpense,
+        amount: draft.amount,
+        category: '休闲',
+        occurredOn: draft.day,
+        note: draft.merchant,
+        capture: draft,
+      );
+      await settle([a, b]);
+      expect((await entriesOf(b)).single.category, '休闲');
+      expect(await b.db.notes.count(b.db.db), 0);
+      expect(await b.captures.watch(b.captureScope).first, isEmpty);
+      final raw = await b.db.entries.record(draft.id).get(b.db.db);
+      expect(raw.toString(), isNot(contains('清晨咖啡')));
+      expect(raw!.containsKey('sources'), isFalse);
     });
 
     test('pairing shares the household and both members', () async {

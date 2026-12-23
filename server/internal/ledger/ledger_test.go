@@ -228,6 +228,34 @@ func TestSignupLimit(t *testing.T) {
 	}
 }
 
+func TestCustomCategoryRoundTrip(t *testing.T) {
+	h := newHarness(t, 3, time.Now())
+	alice, bob, _, household, _ := h.couple()
+	id := newID()
+	path := "/api/collections/entries/records"
+	body := entryBody(id, household, alice.id, "expense", 1234, "2026-12-23")
+	category := strings.Repeat("宠物", 10)
+	body["category"] = category
+	h.expect(h.do("POST", path, alice.token, body), 200, "save custom category")
+	r := h.expect(h.do("GET", path+"/"+id, bob.token, nil), 200, "read from partner")
+	if r.str("category") != category {
+		t.Fatalf("custom category mismatch: %s", r.raw)
+	}
+	if err := h.app.ClearBootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.app.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	h.app.Settings().Logs.MaxDays = 0
+	r = h.expect(h.do("GET", path+"/"+id, bob.token, nil), 200, "read after database reopen")
+	if r.str("category") != category {
+		t.Fatalf("custom category lost after reopen: %s", r.raw)
+	}
+	h.expect(h.do("PATCH", path+"/"+id, alice.token, map[string]any{"category": category + "猫"}), 400, "too long")
+	h.expect(h.do("PATCH", path+"/"+id, alice.token, map[string]any{"category": "其他"}), 200, "legacy category")
+}
+
 func TestEntryPrivacy(t *testing.T) {
 	h := newHarness(t, 3, time.Now())
 	alice, bob, eve, household, _ := h.couple()
