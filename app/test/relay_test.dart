@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:couple_ledger/core/budget.dart';
 import 'package:couple_ledger/data/local_db.dart';
@@ -14,14 +16,18 @@ import 'package:couple_ledger/data/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';
 
+import 'receipt_fixture.dart';
+
 /// In-memory stand-in for server/internal/relay: one copy per other device,
 /// deleted on ack. Records every ciphertext it was handed.
 class FakeRelay {
+  bool disconnected = false;
   final _rooms = <String, _Room>{};
   var _seq = 0;
 
   /// (sending device, ciphertext) of everything ever sent.
   final log = <(String, String)>[];
+  int maxBytes = 0;
 
   RelayTransport connect(RelayKeys keys, String device) => _FakeTransport(this, keys, device);
 
@@ -66,6 +72,8 @@ class _FakeTransport implements RelayTransport {
 
   @override
   Future<void> send(List<String> items) async {
+    if (relay.disconnected) throw const SocketException('offline');
+    relay.maxBytes = max(relay.maxBytes, jsonEncode({'device': device, 'items': items}).length);
     final room = _room();
     final others = room.queues.keys.where((d) => d != device).toList();
     for (final item in items) {
@@ -274,6 +282,194 @@ void main() {
       final raw = await b.db.entries.record(draft.id).get(b.db.db);
       expect(raw.toString(), isNot(contains('清晨咖啡')));
       expect(raw!.containsKey('sources'), isFalse);
+    });
+
+    test('only the partner can approve and sync a single expense without private data', () async {
+      final repo = Repository(a);
+      const id = 'reimburse000001';
+      await repo.submitReimbursement(
+        id: id,
+        reviewer: b.userId,
+        amount: 1830,
+        category: '奶茶',
+        occurredOn: '2026-10-18',
+        receipt: receiptFixture,
+        message: '加班补给',
+        note: '私人商户',
+      );
+      await settle([a, b]);
+      final pending = await b.db.reimbursements.record(id).get(b.db.db);
+      expect(pending?['receipt'], receiptFixture);
+      expect(pending?['message'], '加班补给');
+      expect(await entriesOf(a), isEmpty);
+      expect(await entriesOf(b), isEmpty);
+      await expectLater(repo.decideReimbursement(id, approve: true), throwsStateError);
+      await Repository(b).decideReimbursement(id, approve: true, reply: '下次带上我');
+      await expectLater(Repository(b).decideReimbursement(id, approve: true), throwsStateError);
+      await settle([b, a]);
+      for (final phone in [a, b]) {
+        final r = (await phone.db.watchReimbursements(phone.householdId, phone.userId).first).single;
+        expect(r.status, ReviewStatus.approved);
+        expect(r.reply, '下次带上我');
+        expect(r.receipt, isEmpty);
+        final bill = (await entriesOf(phone)).single;
+        expect(bill.id, id);
+        expect(bill.owner, a.userId);
+        expect(bill.amount, 1830);
+        expect(bill.category, '奶茶');
+        expect(bill.occurredOn, '2026-10-18');
+        expect(bill.isExpense, isTrue);
+        expect(bill.reserved, isFalse);
+      }
+      expect((await a.db.notes.record(id).get(a.db.db))?['note'], '私人商户');
+      expect(await b.db.notes.count(b.db.db), 0);
+      for (final (from, data) in relay.log) {
+        expect(data, isNot(contains(receiptFixture)));
+        expect((await a.relay!.keys.open(data, from)).toString(), isNot(contains('私人商户')));
+      }
+      // A snapshot from a faster clock cannot reopen a reviewed request.
+      expect(
+        await a.relay!.apply([
+          {
+            'c': 'reimbursements',
+            'r': {...pending!, 'updated': '2099-10-30'},
+          },
+        ]),
+        isFalse,
+      );
+      await repo.markReimbursementSeen(id);
+      expect((await a.db.reimbursements.record(id).get(a.db.db))?['_seen'], isTrue);
+      expect((await b.db.reimbursements.record(id).get(b.db.db))?['_seen'], isNull);
+      await repo.deleteEntry((await entriesOf(a)).single);
+      await settle([a, b]);
+      expect(await b.db.watchEntries().first, isEmpty);
+    });
+
+    test('offline withdrawal syncs without leaking a queued screenshot or creating a bill', () async {
+      const id = 'reimburse000009';
+      relay.disconnected = true;
+      final repo = Repository(a);
+      await repo.submitReimbursement(
+        id: id,
+        reviewer: b.userId,
+        amount: 1100,
+        category: '出行',
+        occurredOn: '2026-10-18',
+        receipt: receiptFixture,
+      );
+      await repo.withdrawReimbursement(id);
+      await settle([a, b]);
+      expect(await a.db.pendingOps(), isNotEmpty);
+      expect(await b.db.reimbursements.count(b.db.db), 0);
+      relay.disconnected = false;
+      await settle([a, b]);
+      expect(await a.db.pendingOps(), isEmpty);
+      final r = (await b.db.watchReimbursements(b.householdId, b.userId).first).single;
+      expect(r.status, ReviewStatus.withdrawn);
+      expect(r.receipt, isEmpty);
+      await expectLater(Repository(b).decideReimbursement(id, approve: true), throwsStateError);
+      expect(await entriesOf(a), isEmpty);
+      expect(await entriesOf(b), isEmpty);
+      for (final (from, data) in relay.log) {
+        expect((await a.relay!.keys.open(data, from)).toString(), isNot(contains(receiptFixture)));
+      }
+    });
+
+    test('offline approval wins over concurrent withdrawal and retry posts only once', () async {
+      const id = 'reimburse000007';
+      await Repository(a).submitReimbursement(
+        id: id,
+        reviewer: b.userId,
+        amount: 1100,
+        category: '车票',
+        occurredOn: '2026-10-18',
+        receipt: receiptFixture,
+      );
+      await settle([a, b]);
+      await expectLater(Repository(b).withdrawReimbursement(id), throwsStateError);
+      relay.disconnected = true;
+      await Repository(a).withdrawReimbursement(id);
+      await Repository(b).decideReimbursement(id, approve: true);
+      await settle([a, b]);
+      relay.disconnected = false;
+      await settle([a, b]);
+      for (final phone in [a, b]) {
+        final r = (await phone.db.watchReimbursements(phone.householdId, phone.userId).first).single;
+        expect(r.status, ReviewStatus.approved);
+        expect((await entriesOf(phone)).single.id, id);
+        expect(r.receipt, isEmpty);
+      }
+    });
+
+    test('declining a capture leaves no bill, receipt or private note', () async {
+      await a.captures.ingest(a.captureScope, [
+        {
+          'token': 'test',
+          'source': 'wechat',
+          'scope': a.captureScope,
+          'merchant': '商户名',
+          'channel': 'wechat',
+          'amount': 3800,
+          'time': DateTime.now().millisecondsSinceEpoch,
+        },
+      ]);
+      final draft = (await a.captures.watch(a.captureScope).first).single;
+      await Repository(a).submitReimbursement(
+        id: draft.id,
+        reviewer: b.userId,
+        amount: draft.amount,
+        category: '早餐',
+        occurredOn: draft.day,
+        receipt: receiptFixture,
+        note: draft.merchant,
+        capture: draft,
+      );
+      await settle([a, b]);
+      expect(await a.captures.watch(a.captureScope).first, isEmpty);
+      await expectLater(
+        Repository(
+          a,
+        ).saveEntry(type: typeExpense, amount: draft.amount, category: '早餐', occurredOn: draft.day, capture: draft),
+        throwsStateError,
+      );
+      await Repository(b).decideReimbursement(draft.id, approve: false, reply: '再核对一下');
+      await settle([a, b]);
+      for (final phone in [a, b]) {
+        final r = (await phone.db.watchReimbursements(phone.householdId, phone.userId).first).single;
+        expect(r.status, ReviewStatus.declined);
+        expect(r.receipt, isEmpty);
+        expect(await entriesOf(phone), isEmpty);
+        expect(await phone.db.notes.count(phone.db.db), 0);
+      }
+      await a.unpair();
+      expect(await a.db.reimbursements.count(a.db.db), 0);
+    });
+
+    test('multiple large pending screenshots fit the relay on submit and restore', () async {
+      final rng = Random(7);
+      final bytes = List<int>.generate(Reimbursement.maxReceiptBytes, (_) => rng.nextInt(256));
+      bytes.setAll(0, [255, 216]);
+      bytes.setAll(bytes.length - 2, [255, 217]);
+      final photo = base64Encode(bytes);
+      for (var i = 0; i < 2; i++) {
+        await Repository(a).submitReimbursement(
+          id: 'reimburse00000$i',
+          reviewer: b.userId,
+          amount: 1800 + i,
+          category: '日用',
+          occurredOn: '2026-10-05',
+          receipt: photo,
+        );
+      }
+      await settle([a, b]);
+      final c = await newPhone(relay);
+      addTearDown(c.close);
+      await c.joinPair(a.pairingCode!);
+      await settle([a, b, c]);
+      expect(relay.maxBytes, lessThanOrEqualTo(512 * 1024));
+      final restored = await c.db.reimbursements.find(c.db.db);
+      expect(restored, hasLength(2));
+      expect(restored.first.value['receipt'], photo);
     });
 
     test('pairing shares the household and both members', () async {

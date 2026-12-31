@@ -12,6 +12,7 @@ import '../auth/relay_pair_page.dart';
 import '../badges/badges_page.dart';
 import '../goal/goal_page.dart';
 import '../legal/legal.dart';
+import '../reimbursement/reimbursements_page.dart';
 import '../widgets.dart';
 import 'notification_setup_page.dart';
 import '../entry/capture_pages.dart';
@@ -131,6 +132,13 @@ class SettingsPage extends ConsumerWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () => push(const GoalPage()),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.favorite_border_rounded),
+                  title: const Text('两人报销'),
+                  subtitle: const Text('看申请、给 TA 盖章，或翻翻之前的留言'),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => push(const ReimbursementsPage()),
                 ),
                 ListTile(
                   leading: const Icon(Icons.military_tech_outlined),

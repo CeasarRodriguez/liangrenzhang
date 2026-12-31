@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:pocketbase/pocketbase.dart' show ClientException;
 import 'package:sembast/sembast.dart';
 
 import '../core/budget.dart';
@@ -7,8 +8,11 @@ import '../core/dates.dart';
 import '../core/ids.dart';
 import 'models.dart';
 import 'capture.dart';
+import 'offline.dart';
 import 'relay_sync.dart';
 import 'services.dart';
+
+part 'reimbursements.dart';
 
 /// Write operations. With a server, entries and notes work offline through
 /// the outbox; goals and settings-like changes need a connection. In the
@@ -76,6 +80,7 @@ class Repository {
         if (category.trim().isEmpty) throw StateError('请选择分类');
         if (capture.scope != s.captureScope ||
             pending?['scope'] != capture.scope ||
+            await s.db.reimbursements.record(capture.id).exists(txn) ||
             type != typeExpense ||
             owner != null) {
           throw StateError('待确认记录已处理或账户已切换');
@@ -125,8 +130,7 @@ class Repository {
       }
 
       if (capture != null) {
-        if (capture.merchant.isNotEmpty) await CaptureStore.choices.record(capture.merchantKey).put(txn, category);
-        await CaptureStore.drafts.record(capture.id).delete(txn);
+        await capture.consume(txn, category);
       }
       return entry;
     });

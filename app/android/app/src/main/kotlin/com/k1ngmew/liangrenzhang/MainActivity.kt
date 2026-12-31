@@ -4,16 +4,23 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var receiptResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -21,6 +28,7 @@ class MainActivity : FlutterActivity() {
         PaymentListener.channel = java.lang.ref.WeakReference(channel)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "pickReceipt" -> pickReceipt(result)
                 "captureStatus" -> result.success(PaymentListener.status(this, call.argument<String>("scope") ?: ""))
                 "configureCapture" -> result.success(PaymentListener.configure(this, call.argument<String>("scope") ?: "",
                     call.argument<List<String>>("sources") ?: emptyList(), call.argument<String>("policy") ?: ""))
@@ -68,6 +76,70 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun pickReceipt(result: MethodChannel.Result) {
+        if (receiptResult != null) return result.error("busy", "正在选择图片", null)
+        receiptResult = result
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+            }, REQUEST_RECEIPT)
+        } catch (e: Exception) {
+            receiptResult = null
+            result.error("picker", "无法打开图片选择器", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != REQUEST_RECEIPT) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = receiptResult ?: return
+        receiptResult = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        thread(name = "receipt") {
+            val encoded = runCatching { readReceipt(uri) }.getOrNull()
+            runOnUiThread {
+                if (encoded == null) result.error("receipt", "无法读取截图", null)
+                else result.success(encoded)
+            }
+        }
+    }
+
+    // Decode a sampled bitmap and re-encode the pixels without metadata.
+    private fun readReceipt(uri: Uri): String? {
+        require(uri.scheme == "content")
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, opts) }
+        val edge = maxOf(opts.outWidth, opts.outHeight)
+        require(opts.outWidth > 0 && opts.outHeight > 0)
+        opts.inJustDecodeBounds = false
+        opts.inSampleSize = 1
+        while (edge / opts.inSampleSize > 3000) opts.inSampleSize *= 2
+        val source = contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: return null
+        try {
+            for (limit in listOf(1800, 1440, 1080, 800, 600)) {
+                val scale = minOf(1f, limit.toFloat() / maxOf(source.width, source.height))
+                val resized = Bitmap.createScaledBitmap(source, maxOf(1, (source.width * scale).roundToInt()),
+                    maxOf(1, (source.height * scale).roundToInt()), true)
+                val output = ByteArrayOutputStream()
+                try {
+                    if (resized.compress(Bitmap.CompressFormat.JPEG, 85, output) && output.size() <= 240 * 1024) {
+                        return Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+                    }
+                } finally {
+                    if (resized !== source) resized.recycle()
+                }
+            }
+        } finally {
+            source.recycle()
+        }
+        return null
+    }
+
     private fun appVersion(): String =
         try {
             packageManager.getPackageInfo(packageName, 0).versionName ?: ""
@@ -112,5 +184,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQUEST_NOTIFICATIONS = 1001
+        private const val REQUEST_RECEIPT = 1002
     }
 }

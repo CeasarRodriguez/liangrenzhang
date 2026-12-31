@@ -72,6 +72,8 @@ class AppEnv {
 
   File get _consentFile => File('$dir/privacy_consent');
 
+  Future<bool> hasPriorConsent() => _consentFile.exists();
+
   /// The user agreed to the current privacy policy and user agreement.
   Future<bool> privacyAccepted() async {
     try {

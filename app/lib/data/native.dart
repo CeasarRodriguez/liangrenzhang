@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-const privacyPolicyVersion = '2026-12-23';
+const privacyPolicyVersion = '2026-12-29';
 
 /// Thin bridge to the platform code (Kotlin on Android, ArkTS on HarmonyOS).
 /// We avoid third-party plugins so the same Dart code runs on both.
@@ -34,6 +34,17 @@ class NativeBridge {
   }
 
   Future<String> appVersion() async => await _call<String>('appVersion') ?? '';
+
+  /// 只处理用户从系统选择器选中的一张图片。取消时返回 null。
+  Future<String?> pickReceipt() async {
+    try {
+      return await _channel.invokeMethod<String>('pickReceipt');
+    } on PlatformException {
+      throw StateError('无法读取截图，请裁剪后重试或换一张图片');
+    } on MissingPluginException {
+      throw StateError('此版本不支持选择截图');
+    }
+  }
 
   Future<bool> requestNotificationPermission() async => await _call<bool>('requestNotificationPermission') ?? false;
 

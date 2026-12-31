@@ -6,6 +6,7 @@ import { pushService } from '@kit.PushKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 import { PaymentBall } from './PaymentBall';
+import { pickReceipt } from './Receipt';
 
 const TAG = 'NativeBridge';
 
@@ -26,6 +27,10 @@ class NativeHandler implements MethodCallHandler {
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
     switch (call.method) {
+      case 'pickReceipt':
+        pickReceipt().then((data: string | null) => result.success(data))
+          .catch(() => result.error('receipt', '无法读取截图', null));
+        break;
       case 'configureCapture':
       case 'stopCapture':
       case 'captureStatus':

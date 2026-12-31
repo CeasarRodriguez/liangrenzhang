@@ -5,12 +5,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/budget.dart';
 import '../../core/categories.dart';
 import '../../core/dates.dart';
+import '../../core/ids.dart';
 import '../../core/money.dart';
 import '../../core/theme.dart';
 import '../../data/models.dart';
 import '../../data/capture.dart';
 import '../../data/offline.dart';
+import '../../data/repository.dart';
 import '../../providers.dart';
+import '../reimbursement/receipt.dart';
 import '../widgets.dart';
 import 'category_picker.dart';
 
@@ -20,13 +23,20 @@ Future<void> showEntryEditor(
   String? initialType,
   DateTime? initialDate,
   Capture? capture,
+  bool reimbursement = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (_) => EntryEditor(entry: entry, initialType: initialType, initialDate: initialDate, capture: capture),
+    builder: (_) => EntryEditor(
+      entry: entry,
+      initialType: initialType,
+      initialDate: initialDate,
+      capture: capture,
+      reimbursement: reimbursement,
+    ),
   );
 }
 
@@ -44,9 +54,17 @@ void openEntry(BuildContext context, WidgetRef ref, Entry e) {
 }
 
 class EntryEditor extends ConsumerStatefulWidget {
-  const EntryEditor({super.key, this.entry, this.initialType, this.initialDate, this.capture});
+  const EntryEditor({
+    super.key,
+    this.entry,
+    this.initialType,
+    this.initialDate,
+    this.capture,
+    this.reimbursement = false,
+  });
 
   final Capture? capture;
+  final bool reimbursement;
 
   final Entry? entry;
 
@@ -72,8 +90,14 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
   final _amount = TextEditingController();
   final _note = TextEditingController();
   final _title = TextEditingController();
+  final _message = TextEditingController();
+  late final _requestId = newRecordId();
+  late bool _reimburse = widget.reimbursement;
+  String _receipt = '';
 
   bool get _editing => widget.entry != null;
+  bool get _canRequest => !_editing && !_asPartner && _type == typeExpense;
+  bool get _requesting => _canRequest && _reimburse;
   bool get _reserved => widget.entry?.reserved ?? false;
 
   @override
@@ -102,12 +126,14 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     _amount.dispose();
     _note.dispose();
     _title.dispose();
+    _message.dispose();
     super.dispose();
   }
 
   void _setType(String type) {
     setState(() {
       _type = type;
+      if (!_canRequest) _reimburse = false;
       if (!categoriesFor(type).any((c) => c.name == _category)) {
         _category = categoriesFor(type).first.name;
         _categoryPicked = false;
@@ -128,6 +154,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
   int? _cents() {
     final cents = parseYuan(_amount.text);
     if (cents == null || cents <= 0) {
+      if (_requesting) throw StateError('请输入正确的金额（最多两位小数）');
       showMessage(context, '请输入正确的金额（最多两位小数）');
       return null;
     }
@@ -138,7 +165,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     if (_saving) return;
     setState(() => _saving = true);
     try {
-      await runGuarded(context, _saveOnce);
+      await runGuarded(context, _saveOnce, inSheet: _requesting);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -149,17 +176,40 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     if (cents == null) return;
     final repo = ref.read(repositoryProvider);
     final draft = widget.capture;
-    if (draft != null) {
+    if (_requesting) {
+      if (_category.isEmpty) throw StateError('请选择分类');
+      if (_receipt.isEmpty) throw StateError('请先选一张消费截图');
+    }
+    if (_canRequest) {
+      final same = ref
+          .read(pendingReimbursementsProvider)
+          .where((r) => r.owner == repo.s.userId && r.amount == cents && r.occurredOn == isoDate(_date));
+      if (same.isNotEmpty) {
+        final keep = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('这笔已经申请报销了吗？'),
+            content: Text('当天有同金额的「${same.first.category}」正在等审批，通过后会自动入账。'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('返回核对')),
+              TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('这是另一笔')),
+            ],
+          ),
+        );
+        if (keep != true || !mounted) return;
+      }
+    }
+    if (draft != null || _requesting) {
       if (ref.read(entriesProvider).value == null ||
           ref.read(goalsProvider).value == null ||
-          ref.read(capturesProvider).value == null) {
+          (draft != null && ref.read(capturesProvider).value == null)) {
         return showMessage(context, '账本正在加载，请稍后再确认');
       }
       final matches = (ref.read(entriesProvider).value ?? const <Entry>[]).where(
         (e) => e.isExpense && !e.reserved && e.amount == cents && e.occurredOn == isoDate(_date),
       );
       final others = ref.read(capturesProvider).value ?? const <Capture>[];
-      final similar = others.any((e) => e.id != draft.id && draft.closeTo(e));
+      final similar = draft != null && others.any((e) => e.id != draft.id && draft.closeTo(e));
       if (matches.isNotEmpty || similar) {
         final me = ref.read(currentUserIdProvider);
         final keep = await showDialog<bool>(
@@ -179,7 +229,7 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('返回核对')),
-              FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('另记一笔')),
+              FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(_requesting ? '另行申请' : '另记一笔')),
             ],
           ),
         );
@@ -192,7 +242,21 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
       final owner = _asPartner ? offlinePartnerId : ref.read(currentUserIdProvider);
       final matches = ref.read(reservationsProvider).where((r) => r.owner == owner && r.amount == cents).toList();
       if (matches.isNotEmpty) {
-        final choice = await _askDuplicate(matches);
+        if (_requesting) {
+          final separate = await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('这笔已经预扣了吗？'),
+              content: Text('已有同金额预扣「${matches.first.title}」。如果是同一笔，请返回预扣选择「已经买了」，避免重复记账。'),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('返回核对')),
+                TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('这是另一笔')),
+              ],
+            ),
+          );
+          if (!mounted || separate != true) return;
+        }
+        final choice = _requesting ? '' : await _askDuplicate(matches);
         if (choice == null || !mounted) return;
         if (choice.isNotEmpty) {
           final reservation = matches.firstWhere((r) => r.id == choice);
@@ -240,6 +304,26 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     }
 
     if (_category.isEmpty) return showMessage(context, '请选择分类');
+    if (_requesting) {
+      final partner = ref.read(meAndPartnerProvider).partner;
+      if (partner == null) return showMessage(context, '等另一半加入家庭后就能申请报销了');
+      await repo.submitReimbursement(
+        id: _requestId,
+        reviewer: partner.id,
+        amount: cents,
+        category: _category,
+        occurredOn: isoDate(_date),
+        receipt: _receipt,
+        message: _message.text,
+        note: _note.text,
+        capture: draft,
+      );
+      if (mounted) {
+        showMessage(context, '已提交报销，等${partner.displayName}盖章后自动入账');
+        Navigator.pop(context);
+      }
+      return;
+    }
     await repo.saveEntry(
       capture: draft,
       id: widget.entry?.id,
@@ -346,117 +430,154 @@ class _EntryEditorState extends ConsumerState<EntryEditor> {
     final theme = Theme.of(context);
     final isExpense = _type == typeExpense;
     final offline = ref.watch(servicesProvider).offline != null;
+    final partner = ref.watch(meAndPartnerProvider).partner;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_reserved) ...[
-              const ReservedChip(large: true),
-              const SizedBox(height: 12),
+        child: AbsorbPointer(
+          absorbing: _saving,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_reserved) ...[
+                const ReservedChip(large: true),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _title,
+                  maxLength: 30,
+                  decoration: const InputDecoration(
+                    labelText: '买什么',
+                    prefixIcon: Icon(Icons.shopping_bag_outlined, size: 20),
+                    helperText: '物品名两人都能看到',
+                  ),
+                ),
+              ] else if (widget.capture != null) ...[
+                Text('确认消费 · ${widget.capture!.label}', style: theme.textTheme.titleMedium),
+                Text(_requesting ? '核对金额和日期，审批通过后自动入账。' : '核对金额和日期，确认后计入家庭支出。'),
+                if (_category.isEmpty) const Text('请选择分类'),
+              ] else
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: typeExpense,
+                      label: Text('支出'),
+                      icon: Icon(Icons.remove_circle_outline_rounded),
+                    ),
+                    ButtonSegment(value: typeIncome, label: Text('收入'), icon: Icon(Icons.add_circle_outline_rounded)),
+                  ],
+                  selected: {_type},
+                  onSelectionChanged: (v) => _setType(v.first),
+                ),
+              if (offline && !_editing && widget.capture == null) ...[
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('我记的')),
+                    ButtonSegment(value: true, label: Text('替 TA 记（模拟）')),
+                  ],
+                  selected: {_asPartner},
+                  onSelectionChanged: (v) => setState(() {
+                    _asPartner = v.first;
+                    if (!_canRequest) _reimburse = false;
+                  }),
+                ),
+              ],
+              const SizedBox(height: 16),
               TextField(
-                controller: _title,
-                maxLength: 30,
-                decoration: const InputDecoration(
-                  labelText: '买什么',
-                  prefixIcon: Icon(Icons.shopping_bag_outlined, size: 20),
-                  helperText: '物品名两人都能看到',
+                controller: _amount,
+                autofocus: !_editing && widget.capture == null,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: isExpense ? null : AppColors.income,
+                ),
+                decoration: InputDecoration(
+                  prefixText: '¥ ',
+                  hintText: '0.00',
+                  prefixStyle: theme.textTheme.headlineSmall,
                 ),
               ),
-            ] else if (widget.capture != null) ...[
-              Text('确认消费 · ${widget.capture!.label}', style: theme.textTheme.titleMedium),
-              const Text('核对金额和日期，确认后计入家庭支出。'),
-              if (_category.isEmpty) const Text('请选择分类'),
-            ] else
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: typeExpense, label: Text('支出'), icon: Icon(Icons.remove_circle_outline_rounded)),
-                  ButtonSegment(value: typeIncome, label: Text('收入'), icon: Icon(Icons.add_circle_outline_rounded)),
-                ],
-                selected: {_type},
-                onSelectionChanged: (v) => _setType(v.first),
+              const SizedBox(height: 16),
+              CategoryPicker(
+                type: _type,
+                value: _category,
+                onChanged: (category) => setState(() {
+                  _category = category;
+                  _categoryPicked = true;
+                }),
               ),
-            if (offline && !_editing && widget.capture == null) ...[
+              const SizedBox(height: 16),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.calendar_today_rounded),
+                title: Text(_reserved ? '${friendlyDate(isoDate(_date))} 预扣' : friendlyDate(isoDate(_date))),
+                trailing: _reserved ? null : const Icon(Icons.chevron_right_rounded),
+                onTap: _reserved ? null : _pickDate,
+              ),
+              if (!_asPartner)
+                TextField(
+                  controller: _note,
+                  maxLength: 200,
+                  decoration: const InputDecoration(
+                    hintText: '备注（选填）',
+                    prefixIcon: Icon(Icons.lock_outline_rounded, size: 20),
+                    helperText: '私密备注只有自己能看到',
+                  ),
+                ),
+              if (_canRequest) ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  secondary: Icon(Icons.favorite_border_rounded, color: theme.colorScheme.primary),
+                  title: const Text('申请报销'),
+                  subtitle: Text(partner == null ? '等另一半加入家庭后就能玩了' : '可选 · 让${partner.displayName}盖章后再记账'),
+                  value: _reimburse,
+                  onChanged: partner == null && !_reimburse ? null : (value) => setState(() => _reimburse = value),
+                ),
+                if (_requesting) ...[
+                  ReceiptField(receipt: _receipt, onChanged: (image) => setState(() => _receipt = image)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _message,
+                    maxLength: 100,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: '给 TA 的留言（选填）', hintText: '今天的快乐，申请报销一杯奶茶'),
+                  ),
+                  Text(
+                    offline ? '单机体验可模拟 TA 审批，截图仅留在本机。' : '对方会看到截图、金额、分类、日期和留言。审批后移除截图，只记支出，不会转账。',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ],
               const SizedBox(height: 12),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('我记的')),
-                  ButtonSegment(value: true, label: Text('替 TA 记（模拟）')),
-                ],
-                selected: {_asPartner},
-                onSelectionChanged: (v) => setState(() => _asPartner = v.first),
-              ),
-            ],
-            const SizedBox(height: 16),
-            TextField(
-              controller: _amount,
-              autofocus: !_editing && widget.capture == null,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-              textAlign: TextAlign.center,
-              style: theme.textTheme.headlineMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: isExpense ? null : AppColors.income,
-              ),
-              decoration: InputDecoration(
-                prefixText: '¥ ',
-                hintText: '0.00',
-                prefixStyle: theme.textTheme.headlineSmall,
-              ),
-            ),
-            const SizedBox(height: 16),
-            CategoryPicker(
-              type: _type,
-              value: _category,
-              onChanged: (category) => setState(() {
-                _category = category;
-                _categoryPicked = true;
-              }),
-            ),
-            const SizedBox(height: 16),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.calendar_today_rounded),
-              title: Text(_reserved ? '${friendlyDate(isoDate(_date))} 预扣' : friendlyDate(isoDate(_date))),
-              trailing: _reserved ? null : const Icon(Icons.chevron_right_rounded),
-              onTap: _reserved ? null : _pickDate,
-            ),
-            if (!_asPartner)
-              TextField(
-                controller: _note,
-                maxLength: 200,
-                decoration: const InputDecoration(
-                  hintText: '备注（选填）',
-                  prefixIcon: Icon(Icons.lock_outline_rounded, size: 20),
-                  helperText: '备注只有自己能看到，另一半只看到金额和分类',
+              if (_reserved) ...[
+                FilledButton.icon(onPressed: _bought, icon: const Icon(Icons.check_rounded), label: const Text('已经买了')),
+                const SizedBox(height: 8),
+                OutlinedButton(onPressed: _save, child: const Text('保存修改（继续预扣）')),
+              ] else
+                FilledButton(
+                  onPressed: _saving || _requesting && (partner == null || _receipt.isEmpty) ? null : _save,
+                  child: Text(
+                    _requesting
+                        ? (_saving ? '提交中…' : '提交报销申请')
+                        : _editing
+                        ? '保存修改'
+                        : widget.capture == null
+                        ? '记下来'
+                        : '确认入账',
+                  ),
                 ),
-              ),
-            const SizedBox(height: 12),
-            if (_reserved) ...[
-              FilledButton.icon(onPressed: _bought, icon: const Icon(Icons.check_rounded), label: const Text('已经买了')),
-              const SizedBox(height: 8),
-              OutlinedButton(onPressed: _save, child: const Text('保存修改（继续预扣）')),
-            ] else
-              FilledButton(
-                onPressed: _saving ? null : _save,
-                child: Text(
-                  _editing
-                      ? '保存修改'
-                      : widget.capture == null
-                      ? '记下来'
-                      : '确认入账',
+              if (_editing) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: _delete,
+                  child: Text(_reserved ? '不买了，取消预扣' : '删除这笔', style: const TextStyle(color: AppColors.danger)),
                 ),
-              ),
-            if (_editing) ...[
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: _delete,
-                child: Text(_reserved ? '不买了，取消预扣' : '删除这笔', style: const TextStyle(color: AppColors.danger)),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

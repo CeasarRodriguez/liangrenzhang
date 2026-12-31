@@ -68,7 +68,7 @@ class PaymentListener : NotificationListenerService() {
     companion object {
         var channel: WeakReference<MethodChannel>? = null
         private val lock = Any()
-        private const val policy = "2026-12-23"
+        private const val policy = "2026-12-29"
         private const val lifetime = 30L * 24 * 60 * 60 * 1000
         private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
             .joinToString("") { "%02x".format(it) }

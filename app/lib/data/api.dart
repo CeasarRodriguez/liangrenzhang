@@ -137,6 +137,7 @@ const _codeMessages = {
 
 /// Turns any error into a short Chinese message for the UI.
 String describeError(Object e) {
+  if (e is StateError) return e.message;
   if (e is NotLedgerServerException) return e.message;
   if (e is RelayException || e is RelayCryptoException || e is PairingCodeException) return e.toString();
   if (e is HandshakeException || e is TlsException) return '和服务器的加密连接失败，请检查地址是否正确';

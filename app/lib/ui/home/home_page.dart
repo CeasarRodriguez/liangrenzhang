@@ -12,6 +12,7 @@ import '../entry/entry_editor.dart';
 import '../entry/capture_pages.dart';
 import '../goal/goal_page.dart';
 import '../plan/purchase_page.dart';
+import '../reimbursement/reimbursements_page.dart';
 import '../widgets.dart';
 
 class HomePage extends ConsumerWidget {
@@ -36,6 +37,7 @@ class HomePage extends ConsumerWidget {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
           children: [
+            const ReimbursementBanner(),
             if (unread.isNotEmpty) ...[
               _AlertBanner(alert: unread.first, more: unread.length - 1),
               const SizedBox(height: 12),

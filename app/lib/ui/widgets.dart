@@ -22,13 +22,25 @@ void showMessage(BuildContext context, String message) {
     ..showSnackBar(SnackBar(content: Text(message)));
 }
 
-/// Runs [action] with a busy flag and shows errors as a snackbar.
-Future<bool> runGuarded(BuildContext context, Future<void> Function() action) async {
+/// Shows failures in a dialog over a sheet or in the current page's snackbar.
+Future<bool> runGuarded(BuildContext context, Future<void> Function() action, {bool inSheet = false}) async {
   try {
     await action();
     return true;
   } on Object catch (e) {
-    if (context.mounted) showError(context, e);
+    if (!context.mounted) return false;
+    if (inSheet) {
+      // A bottom sheet covers the underlying scaffold's snackbar.
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          content: Text(describeError(e)),
+          actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('知道了'))],
+        ),
+      );
+    } else {
+      showError(context, e);
+    }
     return false;
   }
 }
@@ -174,6 +186,7 @@ class EntryTile extends ConsumerWidget {
     final subtitle = [
       if (showDate) friendlyDate(entry.occurredOn),
       who,
+      if (ref.watch(reimbursedEntryIdsProvider).contains(entry.id)) '报销通过',
       if (entry.title.isNotEmpty) entry.title,
       if (note.isNotEmpty) note,
     ].join(' · ');

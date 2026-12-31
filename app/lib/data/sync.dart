@@ -59,7 +59,7 @@ class SyncService implements SyncEngine {
   /// Small collections where rows may be hard-deleted: always fully replaced.
   static const _full = ['goals', 'alert_messages'];
 
-  static const _realtime = [..._incremental, ..._full];
+  static const _realtime = [..._incremental, ..._full, 'reimbursements'];
 
   final _unsubscribers = <UnsubscribeFunc>[];
   Timer? _timer;
@@ -69,6 +69,7 @@ class SyncService implements SyncEngine {
   bool _syncing = false;
   bool _again = false;
   bool _connectedOnce = false;
+  String? _lastReceiptId;
 
   Future<void> start() async {
     if (_running) return;
@@ -179,6 +180,12 @@ class SyncService implements SyncEngine {
     for (final c in _full) {
       await _pullFull(c);
     }
+    // Older self-hosted servers have no reimbursement collection yet.
+    try {
+      await _pullIncremental('reimbursements');
+    } on ClientException catch (e) {
+      if (e.statusCode != 404) rethrow;
+    }
   }
 
   /// Retries soon after a network failure (5s, 10s, … up to 1 min), so
@@ -195,11 +202,23 @@ class SyncService implements SyncEngine {
   Future<void> _pullIncremental(String collection) async {
     final key = 'sync:$collection';
     final since = await db.getSetting<String>(key);
+    final requests = collection == 'reimbursements';
+    var filter = since == null ? null : 'updated >= "$since"';
+    // Keep the inclusive cursor for equal timestamps, but don't download the
+    // last screenshot again every two minutes. Pending requests are immutable.
+    if (requests && filter != null && _lastReceiptId != null) {
+      filter += ' && (id != "$_lastReceiptId" || status != "pending")';
+    }
     final records = await pb
         .collection(collection)
-        .getFullList(batch: 500, sort: 'updated', filter: since == null ? null : 'updated >= "$since"');
+        .getFullList(batch: requests ? 10 : 500, sort: requests ? 'updated,id' : 'updated', filter: filter);
     await db.upsertRemote(collection, [for (final r in records) r.toJson()]);
-    if (records.isNotEmpty) await db.setSetting(key, records.last.get<String>('updated'));
+    if (records.isNotEmpty) {
+      await db.setSetting(key, records.last.get<String>('updated'));
+      if (requests) {
+        _lastReceiptId = records.last.getStringValue('status') == 'pending' ? records.last.id : null;
+      }
+    }
   }
 
   Future<void> _pullFull(String collection) async {

@@ -59,6 +59,8 @@ func Register(app core.App, cfg Config) {
 		g.Bind(apis.RequireAuth("users"))
 		g.POST("/household", l.createHousehold)
 		g.POST("/household/join", l.joinHousehold)
+		g.POST("/reimbursements", submitReimbursement).Bind(apis.BodyLimit(340 << 10))
+		g.POST("/reimbursements/{id}/decision", decideReimbursement).Bind(apis.BodyLimit(4096))
 
 		return se.Next()
 	})

@@ -13,6 +13,7 @@ class LocalDb {
   final Database db;
 
   final entries = stringMapStoreFactory.store('entries');
+  final reimbursements = stringMapStoreFactory.store('reimbursements');
   final notes = stringMapStoreFactory.store('notes');
   final goals = stringMapStoreFactory.store('goals');
   final members = stringMapStoreFactory.store('members');
@@ -26,6 +27,7 @@ class LocalDb {
 
   StoreRef<String, Map<String, Object?>> storeFor(String collection) => switch (collection) {
     'entries' => entries,
+    'reimbursements' => reimbursements,
     'entry_details' => notes,
     'goals' => goals,
     'users' => members,
@@ -55,6 +57,14 @@ class LocalDb {
         final id = r['id'] as String;
         final existing = await store.record(id).get(txn);
         if (existing != null && existing['_pending'] == true) continue;
+        // A slow list request must not restore a receipt after a decision.
+        if (collection == 'reimbursements') {
+          if (existing != null && existing['status'] != 'pending') continue;
+          // The server may have accepted a capture even if the POST response
+          // never arrived. Its stable id lets the next pull finish the handoff.
+          final draft = await CaptureStore.drafts.record(id).get(txn);
+          if (draft != null) await Capture.fromMap(id, draft).consume(txn, r['category'] as String);
+        }
         await store.record(id).put(txn, _clean(r));
       }
     });
@@ -90,6 +100,18 @@ class LocalDb {
 
   // ---------------------------------------------------------------------------
   // queries
+
+  Stream<List<Reimbursement>> watchReimbursements(String household, String user) => reimbursements
+      .query(
+        finder: Finder(filter: Filter.equals('household', household), sortOrders: [SortOrder('created', false)]),
+      )
+      .onSnapshots(db)
+      .map(
+        (rows) => [
+          for (final row in rows)
+            if (row.value['owner'] == user || row.value['reviewer'] == user) Reimbursement.fromJson(Map.of(row.value)),
+        ],
+      );
 
   Stream<List<Entry>> watchEntries() => entries
       .query(finder: Finder(filter: Filter.notEquals('deleted', true)))
@@ -151,7 +173,7 @@ class LocalDb {
   /// including the relay pairing.
   Future<void> clearAccountData() async {
     await db.transaction((txn) async {
-      for (final store in [entries, notes, goals, members, households, alerts, alertMessages]) {
+      for (final store in [entries, reimbursements, notes, goals, members, households, alerts, alertMessages]) {
         await store.delete(txn);
       }
       await outbox.delete(txn);

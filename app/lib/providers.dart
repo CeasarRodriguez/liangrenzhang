@@ -53,6 +53,30 @@ final outboxCountProvider = StreamProvider<int>((ref) => ref.watch(servicesProvi
 
 final entriesProvider = StreamProvider<List<Entry>>((ref) => ref.watch(servicesProvider).db.watchEntries());
 
+final reimbursementsProvider = StreamProvider<List<Reimbursement>>((ref) {
+  final session = ref.watch(sessionProvider).value;
+  if (session == null || session.stage != SessionStage.ready) return Stream.value(const []);
+  return ref.watch(servicesProvider).db.watchReimbursements(session.householdId, session.userId);
+});
+
+final pendingReimbursementsProvider = Provider<List<Reimbursement>>(
+  (ref) => (ref.watch(reimbursementsProvider).value ?? const <Reimbursement>[]).where((r) => r.pending).toList(),
+);
+
+final reimbursementUpdatesProvider = Provider<List<Reimbursement>>((ref) {
+  final me = ref.watch(currentUserIdProvider);
+  return (ref.watch(reimbursementsProvider).value ?? const <Reimbursement>[])
+      .where((r) => r.hasNewReply && r.owner == me)
+      .toList();
+});
+
+final reimbursedEntryIdsProvider = Provider<Set<String>>(
+  (ref) => {
+    for (final r in ref.watch(reimbursementsProvider).value ?? const <Reimbursement>[])
+      if (r.status == ReviewStatus.approved) r.id,
+  },
+);
+
 final capturesProvider = StreamProvider<List<Capture>>((ref) {
   ref.watch(sessionProvider);
   final services = ref.watch(servicesProvider);

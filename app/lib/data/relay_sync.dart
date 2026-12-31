@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:sembast/sembast.dart';
@@ -15,7 +14,7 @@ import 'sync.dart';
 
 /// Collections both phones share in relay mode. Private notes
 /// (entry_details) and alerts never leave the phone.
-const relayShared = ['households', 'users', 'goals', 'alert_messages', 'entries'];
+const relayShared = ['households', 'users', 'goals', 'alert_messages', 'entries', 'reimbursements'];
 
 /// Last writer wins: whether [a] is a newer version of a record than [b].
 /// `updated` is the writing phone's clock, `_by` its device id breaks ties.
@@ -68,8 +67,8 @@ class RelaySync implements SyncEngine {
   static const snapshotDueKey = 'relay:snapshot_due';
   static const partnerKey = 'relay:partner_member';
 
-  /// Records per message and messages per request: keeps every request
-  /// far below the server's 512 KB limit.
+  /// Keep room for the JSON envelope under the relay's 512 KiB limit.
+  static const _maxCiphertext = 510 * 1024;
   static const _perMessage = 200;
   static const _perRequest = 10;
 
@@ -229,24 +228,44 @@ class RelaySync implements SyncEngine {
 
   static Map<String, Object?> _shareable(Map<String, Object?> r) => {
     for (final e in r.entries)
-      if (e.key != '_pending') e.key: e.value,
+      if (e.key != '_pending' && e.key != '_seen') e.key: e.value,
   };
 
   Future<void> _send(List<Map<String, Object?>> messages) async {
-    for (var i = 0; i < messages.length; i += _perRequest) {
-      final chunk = messages.sublist(i, min(i + _perRequest, messages.length));
-      final items = <String>[];
-      for (final m in chunk) {
-        items.add(await keys.seal(m, deviceId));
+    var items = <String>[];
+    var bytes = 0;
+    for (final message in messages) {
+      final sealed = await keys.seal(message, deviceId);
+      if (items.isNotEmpty && (items.length == _perRequest || bytes + sealed.length > _maxCiphertext)) {
+        await transport.send(items);
+        items = [];
+        bytes = 0;
       }
-      await transport.send(items);
+      items.add(sealed);
+      bytes += sealed.length;
     }
+    if (items.isNotEmpty) await transport.send(items);
   }
 
-  List<Map<String, Object?>> _messages(String type, List<Map<String, Object?>> records) => [
-    for (var i = 0; i < records.length; i += _perMessage)
-      {'t': type, 'm': memberId, 'r': records.sublist(i, min(i + _perMessage, records.length))},
-  ];
+  List<Map<String, Object?>> _messages(String type, List<Map<String, Object?>> records) {
+    final messages = <Map<String, Object?>>[];
+    var batch = <Map<String, Object?>>[];
+    void flush() {
+      if (batch.isEmpty) return;
+      messages.add({'t': type, 'm': memberId, 'r': batch});
+      batch = [];
+    }
+
+    for (final item in records) {
+      // Each pending screenshot fits on its own, even in a restore snapshot.
+      final receipt = item['c'] == 'reimbursements' && (item['r'] as Map)['status'] == 'pending';
+      if (receipt) flush();
+      batch.add(item);
+      if (receipt || batch.length == _perMessage) flush();
+    }
+    flush();
+    return messages;
+  }
 
   Future<void> _sendHello() async {
     final mine = <Map<String, Object?>>[];
@@ -323,7 +342,7 @@ class RelaySync implements SyncEngine {
       for (final r in message['r'] as List? ?? const [])
         if (r is Map) Map<String, Object?>.from(r),
     ];
-    final changed = await apply(records);
+    final changed = await apply(records, sender: message['t'] == 'snapshot' ? null : from);
     if (message['t'] == 'hello') await db.setSetting(snapshotDueKey, true);
     return changed;
   }
@@ -331,23 +350,53 @@ class RelaySync implements SyncEngine {
   /// Merges records from the partner (newest version wins). Anything
   /// outside the shared collections is ignored.
   @visibleForTesting
-  Future<bool> apply(List<Map<String, Object?>> items) async {
+  Future<bool> apply(List<Map<String, Object?>> items, {String? sender}) async {
     var changed = false;
     await db.db.transaction((txn) async {
       for (final item in items) {
         final c = item['c'];
         final r = item['r'];
         if (c is! String || !relayShared.contains(c) || r is! Map) continue;
-        final rec = Map<String, Object?>.from(r)..remove('_pending');
+        final rec = Map<String, Object?>.from(r)
+          ..remove('_pending')
+          ..remove('_seen');
         final id = rec['id'];
         if (id is! String || id.isEmpty) continue;
         final record = db.storeFor(c).record(id);
         final existing = await record.get(txn);
-        if (existing != null && !relayNewer(rec, existing)) continue;
+        if (c == 'reimbursements') {
+          if (!_acceptRequest(rec, existing, sender)) continue;
+          if (existing?['owner'] == memberId && (rec['status'] == 'declined' || rec['status'] == 'withdrawn')) {
+            await db.notes.record(id).delete(txn);
+          }
+        } else if (existing != null && !relayNewer(rec, existing)) {
+          continue;
+        }
         await record.put(txn, rec);
         changed = true;
       }
     });
     return changed;
+  }
+
+  bool _acceptRequest(Json rec, Json? existing, String? sender) {
+    final Reimbursement request;
+    try {
+      request = Reimbursement.fromJson(rec);
+    } on Object {
+      return false;
+    }
+    if (!request.valid || request.household != keys.householdId) return false;
+    // A snapshot may be relayed by either member after a reinstall.
+    if (sender != null && sender != request.actor) return false;
+    if (existing == null) return true;
+    for (final key in const ['owner', 'reviewer', 'amount', 'category', 'occurred_on', 'message']) {
+      if (rec[key] != existing[key]) return false;
+    }
+    // Device clocks may disagree. A decision always beats the original
+    // request. If two devices reviewed offline, keep an already booked bill.
+    if (request.pending) return false;
+    final prior = ReviewStatus.values.byName(existing['status'] as String);
+    return request.status == prior ? relayNewer(rec, existing) : request.status.index > prior.index;
   }
 }

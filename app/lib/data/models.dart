@@ -1,7 +1,115 @@
+import 'dart:convert';
+
 import '../core/budget.dart';
+import '../core/dates.dart';
 
 /// Local records keep the server JSON shape plus a few `_`-prefixed flags.
 typedef Json = Map<String, dynamic>;
+
+/// 两台手机离线操作冲突时，已产生的账目优先，其次保留对方已做出的回复。
+enum ReviewStatus { pending, withdrawn, declined, approved }
+
+/// 报销单独立于账目。通过后才会有一笔同 ID 的支出。
+class Reimbursement {
+  const Reimbursement({
+    required this.id,
+    required this.household,
+    required this.owner,
+    required this.reviewer,
+    required this.amount,
+    required this.category,
+    required this.occurredOn,
+    required this.receipt,
+    this.message = '',
+    this.status = ReviewStatus.pending,
+    this.reply = '',
+    this.seen = false,
+    this.created = '',
+  });
+
+  final String id, household, owner, reviewer, category, occurredOn, receipt, message, reply, created;
+  final int amount;
+  final ReviewStatus status;
+  final bool seen;
+  bool get pending => status == ReviewStatus.pending;
+  bool get hasNewReply => !seen && (status == ReviewStatus.approved || status == ReviewStatus.declined);
+  String get actor => pending || status == ReviewStatus.withdrawn ? owner : reviewer;
+
+  static const maxReceiptBytes = 240 * 1024;
+
+  static bool validReceipt(String encoded) {
+    if (encoded.isEmpty || encoded.length > maxReceiptBytes * 4 ~/ 3) return false;
+    try {
+      final bytes = base64Decode(encoded);
+      return bytes.length >= 4 &&
+          bytes[0] == 0xff &&
+          bytes[1] == 0xd8 &&
+          bytes[bytes.length - 2] == 0xff &&
+          bytes.last == 0xd9;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  bool get valid {
+    final date = DateTime.tryParse(occurredOn);
+    return RegExp(r'^[a-z0-9]{15}$').hasMatch(id) &&
+        household.isNotEmpty &&
+        owner.isNotEmpty &&
+        reviewer.isNotEmpty &&
+        reviewer != owner &&
+        amount > 0 &&
+        amount <= 100000000000 &&
+        category.trim().isNotEmpty &&
+        category.runes.length <= 20 &&
+        date != null &&
+        isoDate(date) == occurredOn &&
+        message.runes.length <= 100 &&
+        reply.runes.length <= 100 &&
+        (pending ? validReceipt(receipt) && reply.isEmpty : receipt.isEmpty);
+  }
+
+  factory Reimbursement.fromJson(Json j) => Reimbursement(
+    id: j['id'] as String,
+    household: j['household'] as String,
+    owner: j['owner'] as String,
+    reviewer: j['reviewer'] as String,
+    amount: (j['amount'] as num).toInt(),
+    category: j['category'] as String,
+    occurredOn: j['occurred_on'] as String,
+    receipt: j['receipt'] as String,
+    message: j['message'] as String? ?? '',
+    status: ReviewStatus.values.byName(j['status'] as String),
+    reply: j['reply'] as String? ?? '',
+    seen: j['_seen'] == true,
+    created: j['created'] as String? ?? '',
+  );
+
+  Json toJson() => {
+    'id': id,
+    'household': household,
+    'owner': owner,
+    'reviewer': reviewer,
+    'amount': amount,
+    'category': category,
+    'occurred_on': occurredOn,
+    'receipt': receipt,
+    'message': message,
+    'status': status.name,
+    'reply': reply,
+    if (created.isNotEmpty) 'created': created,
+  };
+
+  Entry toExpense() => Entry(
+    id: id,
+    household: household,
+    owner: owner,
+    type: typeExpense,
+    amount: amount,
+    category: category,
+    occurredOn: occurredOn,
+  );
+}
 
 class Entry {
   const Entry({

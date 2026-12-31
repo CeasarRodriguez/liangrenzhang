@@ -39,6 +39,11 @@ class Capture {
   String get label => sources.map((s) => sourceNames[s]).join(' · ');
   String get merchantKey => captureHash('$scope:$merchant');
 
+  Future<void> consume(DatabaseClient txn, String chosenCategory) async {
+    if (merchant.isNotEmpty) await CaptureStore.choices.record(merchantKey).put(txn, chosenCategory);
+    await CaptureStore.drafts.record(id).delete(txn);
+  }
+
   factory Capture.fromMap(String id, Map<String, Object?> v) => Capture(
     id,
     v['scope'] as String,

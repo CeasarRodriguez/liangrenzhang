@@ -220,6 +220,7 @@ class _PendingPageState extends ConsumerState<PendingPage> {
     final goals = ref.watch(goalsProvider).value;
     final me = ref.watch(currentUserIdProvider);
     final reservations = ref.watch(reservationsProvider);
+    final requests = ref.watch(pendingReimbursementsProvider);
     final repo = ref.watch(repositoryProvider);
     return Scaffold(
       appBar: AppBar(title: Text('待确认账目（${drafts.length}）')),
@@ -235,6 +236,8 @@ class _PendingPageState extends ConsumerState<PendingPage> {
                   for (final e in c.possibleEntries(entries ?? []))
                     '${e.owner == me ? "我" : "TA"}当天已记同金额的「${e.category}」',
                   if (reservations.any((e) => e.owner == me && e.amount == c.amount)) '可能是已预扣的大件',
+                  if (requests.any((r) => r.owner == me && r.amount == c.amount && r.occurredOn == c.day))
+                    '有同金额的报销申请待审批',
                   if (goalFor(
                         goals ?? [],
                         Month.of(c.time),
